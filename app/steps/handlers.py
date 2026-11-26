@@ -115,7 +115,7 @@ def cu_step(ctx: StepCtx) -> list[Next]:
     pdf = c.blob.get(k_source(p.doc_id))
     ctx.emit("cu.started")
     result = cu.analyze(single_page_pdf(pdf, n), "application/pdf")
-    md = result.markdown.strip()
+    md = rules.fix_cu_markdown(result.markdown).strip()
     if ctx.options.cu.figure_vision and p.features.n_figures:
         try:
             figs = _vision_figures(ctx, p.doc_id, n, ctx.adapter("llm"))

@@ -221,7 +221,9 @@ def analyze_with_docling(pdf: bytes, page: int, opts: DoclingOptions) -> PageAna
     attach_confidence(elements, clusters)
     elements.extend(ocr_cells)
 
-    md = doc.export_to_markdown(page_no=page, image_placeholder="<!-- image -->")
+    # include_picture_classification=False: không chèn tên lớp hình ("Icon", "Stamp", "Qr code") vào văn bản —
+    # lớp hình đã được dùng ở trên (bỏ logo/con dấu/chữ ký, đếm hình); trong chunk nó chỉ là chữ rác.
+    md = doc.export_to_markdown(page_no=page, image_placeholder="<!-- image -->", include_picture_classification=False)
     it = iter(placeholders)
     md = re.sub(r"<!-- image -->", lambda _m: next(it, ""), md)
     return PageAnalysis("docling", md.strip() + "\n", scores, feats, elements)

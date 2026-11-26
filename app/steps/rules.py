@@ -66,15 +66,38 @@ def join_wrapped_lines(text: str, min_len: int = 25) -> str:
     return "\n".join(out)
 
 
+# ================================================================== hậu xử lý output CU
+# CU (prebuilt-layout) đọc chữ 口 ở đầu ô bảng thành ô check: "☐ 腔機能" (mất 口) hoặc "☐ 口腔" (thừa ☐).
+# Ô check thật đứng trước chữ khác (☐ 昭和, ☐ 令和) → chỉ sửa khi chữ sau là chữ hay đi liền với 口.
+_CU_BOX_BEFORE_KOU = re.compile(r"☐[ \t]*(?=口)")
+_CU_BOX_AS_KOU = re.compile(r"☐[ \t]*(?=[腔唇蓋頭内角臭渇径述座])")
+
+
+def fix_cu_markdown(md: str) -> str:
+    return _CU_BOX_AS_KOU.sub("口", _CU_BOX_BEFORE_KOU.sub("", md))
+
+
 # ================================================================== nối trang
 _PAGE_NO = re.compile(r"^[\s\-－—–‐(（]*\d{1,4}[\s\-－—–‐)）]*$")
 _SENT_END = ("。", "．", ".", ":", "：", "」", "）", ")", "】")
+# CU đánh dấu sẵn header / footer / số trang bằng comment → bỏ hẳn, không cần đoán theo tần suất lặp
+_CU_PAGE_META = re.compile(r"^\s*<!--\s*Page(?:Header|Footer|Number)\s*:.*?-->\s*$")
+_COMMENT = re.compile(r"^\s*<!--.*?-->\s*$")
+
+
+def _table_end(line: str) -> bool:
+    return line.startswith("|") or line.endswith("</table>")  # bảng `|` (Docling) hoặc HTML (CU)
+
+
+def _table_start(line: str) -> bool:
+    return line.startswith(("|", "<table"))
 
 
 def _header_candidate(line: str) -> bool:
-    """Header/footer chỉ là dòng ngắn, không phải dòng bảng (dòng tiêu đề bảng lặp lại phải giữ)."""
+    """Header/footer chỉ là dòng ngắn, không phải dòng bảng (dòng tiêu đề bảng lặp lại phải giữ).
+    Thẻ HTML (<table>, </table> của CU) cũng hay nằm ở mép trang nhiều trang — không phải header."""
     t = line.strip()
-    return bool(t) and not t.startswith("|") and len(t) <= 60
+    return bool(t) and not t.startswith(("|", "<")) and len(t) <= 60
 
 
 def _norm_line(s: str) -> str:
@@ -108,7 +131,7 @@ def stitch_pages(pages: dict[int, str], opts: StitchOptions) -> StitchResult:
         keep = []
         n_removed = 0
         for i, ln in enumerate(lines):
-            if (
+            if _CU_PAGE_META.match(ln) or (
                 i in edge_idx
                 and _header_candidate(ln)
                 and (_norm_line(ln) in repeated or _PAGE_NO.match(ln.strip() or "x"))
@@ -119,17 +142,18 @@ def stitch_pages(pages: dict[int, str], opts: StitchOptions) -> StitchResult:
         text = re.sub(r"\n{3,}", "\n\n", "\n".join(keep)).strip() + "\n"
         texts[p], removed[p] = text, n_removed
     for a, b in zip(order, order[1:], strict=False):
-        last = [ln for ln in texts[a].split("\n") if ln.strip()]
-        first = [ln for ln in texts[b].split("\n") if ln.strip()]
+        # comment còn lại (vd <!-- figure:0 -->) không phải nội dung → không dùng để xét nối trang
+        last = [ln for ln in texts[a].split("\n") if ln.strip() and not _COMMENT.match(ln)]
+        first = [ln for ln in texts[b].split("\n") if ln.strip() and not _COMMENT.match(ln)]
         if not last or not first:
             continue
         la, fb = last[-1].strip(), first[0].strip()
-        tcont[a] = la.startswith("|") and fb.startswith("|")
+        tcont[a] = _table_end(la) and _table_start(fb)
         cont[a] = (
             (not tcont[a])
             and not la.endswith(_SENT_END)
-            and not la.startswith(("#", "|"))
-            and not fb.startswith(("#", "|"))
+            and not la.startswith(("#", "|", "<"))
+            and not fb.startswith(("#", "|", "<"))
         )
     return StitchResult(texts, removed, cont, tcont)
 
