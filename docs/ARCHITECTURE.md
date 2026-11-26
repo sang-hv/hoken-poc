@@ -99,7 +99,7 @@ Phiên: cookie JWT HttpOnly SameSite=Lax; request ghi bắt buộc header `X-Req
 |---|---|
 | Dev / một VM | `docker compose up -d --build` — postgres (pgvector + pg_bigm), api, worker-light, worker-ai ×2, worker-parser (image Docling), web (nginx) |
 | Azure | Container Apps: `web`, `api`. Container Apps Jobs (event-driven, KEDA `azure-queue` scaler) chạy `python -m app.main job --queues <q>` cho từng hàng đợi. Cosmos DB, Blob, Storage Queue, AI Search, Key Vault, Managed Identity |
-| AWS | ECS Fargate: `web`, `api`; worker là ECS service scale theo độ dài SQS (hoặc RunTask chạy `job`). DynamoDB, S3, SQS, OpenSearch, Secrets Manager, Bedrock, IAM task role. CU vẫn gọi Azure |
+| AWS | ECS Fargate: `web`, `api`; worker là ECS service scale theo độ dài SQS (hoặc RunTask chạy `job`). DynamoDB, S3, SQS, OpenSearch, Secrets Manager, Bedrock, IAM task role. CU vẫn gọi Azure bằng key (`CU_AUTH=key`, `CU_API_KEY` từ Secrets Manager) vì ngoài Azure không có Managed Identity |
 
 Image: `docker/app.Dockerfile` (target `base` cho api/worker; target `docling` cho worker parser, model tải sẵn lúc build —
 gồm cả model RapidOCR PP-OCRv6 dùng cho OCR tiếng Nhật),
