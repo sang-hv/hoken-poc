@@ -48,20 +48,26 @@ export default function DocumentViewerPage() {
   const info = useDocInfo(docId);
   const meta = useDocMeta(docId);
   const total = info.data?.pages ?? 0;
+  // Trang = số trang PDF thật (backend lưu theo số trang PDF). Upload một khoảng trang (vd 365–366) thì bắt đầu ở
+  // page_from, không phải 1. Nhãn "x / tổng" vẫn đếm từ 1 (thứ tự trong tài liệu).
+  const first = meta.data?.page_from || 1;
+  const last = first + Math.max(1, total) - 1;
 
   const tabParam = params.get("tab") as ViewerTab | null;
   const tab: ViewerTab = tabParam && VIEWER_TABS.includes(tabParam) ? tabParam : "pipeline";
-  const rawPage = Number(params.get("page") ?? "1");
-  const page = Math.min(Math.max(1, Number.isFinite(rawPage) ? Math.floor(rawPage) : 1), Math.max(1, total));
+  const rawPage = Number(params.get("page") ?? String(first));
+  const page = Math.min(Math.max(first, Number.isFinite(rawPage) ? Math.floor(rawPage) : first), last);
 
   // setSearchParams đổi danh tính theo URL → giữ ref để onPage ổn định (OriginalTab dùng nó trong observer).
   const setRef = useRef(setParams);
   setRef.current = setParams;
+  const firstRef = useRef(first);
+  firstRef.current = first;
   const onPage = useCallback((p: number) => {
     setRef.current(
       (prev) => {
         const next = new URLSearchParams(prev);
-        if (p <= 1) next.delete("page");
+        if (p <= firstRef.current) next.delete("page");
         else next.set("page", String(p));
         return next;
       },
@@ -109,8 +115,8 @@ export default function DocumentViewerPage() {
   const [zoom, setZoom] = useState(100);
 
   // ←/→ đổi trang ở 原本 / 検査 (không khi đang gõ hay đang mở hộp thoại).
-  const pageRef = useRef({ page, total, tab });
-  pageRef.current = { page, total, tab };
+  const pageRef = useRef({ page, first, last, tab });
+  pageRef.current = { page, first, last, tab };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
@@ -119,7 +125,7 @@ export default function DocumentViewerPage() {
       if (cur.tab !== "original" && cur.tab !== "inspect") return;
       if (isTypingTarget(e.target)) return;
       const next = cur.page + (e.key === "ArrowRight" ? 1 : -1);
-      if (next < 1 || next > cur.total) return;
+      if (next < cur.first || next > cur.last) return;
       e.preventDefault();
       onPage(next);
     };
@@ -216,6 +222,7 @@ export default function DocumentViewerPage() {
           info={info.data}
           infoLoading={info.isLoading}
           total={total}
+          first={first}
           page={page}
           onPage={onPage}
           onShowInsights={showInsights}
@@ -232,6 +239,7 @@ export default function DocumentViewerPage() {
         <InspectTab
           docId={docId}
           total={total}
+          first={first}
           page={page}
           onPage={onPage}
           onOpenChunk={onChunk}

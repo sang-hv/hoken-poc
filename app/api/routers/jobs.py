@@ -146,5 +146,8 @@ def dashboard(c: Container = Depends(container), _: User = Depends(viewer)):
         "jobs": job_counts,
         "queues": queues,
         "recent_failed": [j.model_dump(mode="json") for j in jobs if j.status == JobStatus.failed][:10],
-        "configured": {k: c.config.is_configured(k) for k in ("llm", "embedding", "cu", "search")},
+        "configured": {
+            k: c.config.is_configured(k)
+            for k in ("llm_chunk", "llm_chat", "llm_ocr", "embedding", "cu", "search")  # LLM theo từng mục đích
+        },
     }

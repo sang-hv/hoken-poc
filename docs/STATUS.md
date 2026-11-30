@@ -58,6 +58,14 @@ Phần tử = một đoạn / tiêu đề / bảng / hình / chú thích… theo
 | `ocr_weak` | warn | trang scan có điểm OCR < 0.8 | 要確認 |
 | `table_suspect` | warn | bảng nghi vỡ: không ra dạng bảng, số cột lệch, gộp ô, hoặc tràn sang trang khác | 要確認 |
 | `reread` | warn | đã phải cho AI đọc lại (kèm confidence trước đó) | 要確認 |
+| `engine_mismatch` | warn | trang qua 精密解析: có spot chữ CU khác nguồn đối chiếu (lớp text PDF số / OCR Docling) — kèm số spot | 要確認 |
+| `suspect_char` | warn | trang qua 精密解析: có chữ ngoài bảng mã tiếng Nhật (cp932, vd 岛) hoặc chữ dị thể OCR hay nhầm (圈) | 要確認 |
+
+**Spot** (`element.spots[]`, `app/steps/spots.py`): chữ đáng ngờ mức dòng trong output CU — confidence chữ < 0.9
+(`spots.LOW_BELOW`), chữ lạ (`charset`), hoặc khác nguồn đối chiếu (`mismatch`). Chỉ `mismatch` / `charset` hiện ⚠ cho
+người; spot chỉ có confidence thấp để AI kiểm tra. AI kiểm tra mọi spot của trang (tối đa 600), gộp 10 spot (10 ảnh cắt
+từ bản render 4× = 288 DPI) mỗi lần gọi, trần 8000 token output, và đi qua cache (benchmark 11 trang: bắt 95 % chữ sai của CU). Trạng thái spot: `open` → `verified` (AI đọc giống CU) / `fixed` (AI sửa đúng chữ đó,
+phần tử thêm `reread` chờ người xác nhận). AI đọc khác nhưng không áp được an toàn → giữ `open`, kèm gợi ý `vlm`.
 
 ### Trạng thái phần tử
 | Status | Nghĩa |

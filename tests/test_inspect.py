@@ -500,3 +500,53 @@ def test_align_without_any_text_match_keeps_boxes():
     out = E.align(els, md)
     assert len(out) == 2 and all(e["text"] for e in out)
     assert out[0]["text"].startswith("## B000-4") and "(2)" in out[1]["text"]
+
+
+def test_html_table_stays_one_element_and_roundtrips():
+    """Bảng HTML của CU là MỘT phần tử; ghép lại Markdown từ phần tử giữ nguyên bảng (không xáo trộn dòng)."""
+    table = '<table>\n<tr>\n<td rowspan="2">初診</td>\n<td>264点</td>\n</tr>\n<tr>\n<td>時間外 85</td>\n</tr>\n</table>'
+    md = f"## M015-2\n\n初診料は 264点\n\n{table}\n"
+    els = E.build_page_elements(markdown=md, cu_raw=_cu_raw())
+    tables = [e for e in els if e["label"] == "table"]
+    assert len(tables) == 1 and tables[0]["text"] == table
+    assert all("<t" not in e["text"] for e in els if e["label"] != "table")
+    assert E.rebuild_markdown(els) == md
+
+
+def test_norm_text_ignores_html_tags_but_keeps_angle_text():
+    assert rules.norm_text('<td colspan="2">初診<br>264点</td>') == "初診264点"
+    assert "医療法上の病院" in rules.norm_text("<医療法上の病院>")  # ngoặc nhọn của văn bản: chữ không bị xoá
+
+
+def test_html_table_problems_counts_broken_tables():
+    ok = "前文\n\n<table>\n<tr>\n<td>初診</td>\n</tr>\n</table>\n\n後文"
+    assert rules.html_table_problems(ok) == 0
+    stray = "<table>\n<tr>\n<th>初診</th>\n開始日\n<td>272</td>\n</tr>\n</table>"
+    assert rules.html_table_problems(stray) == 1
+    fragment = "<td>特記事項</td>\n</tr>\n本文"
+    assert rules.html_table_problems(fragment) == 2
+    assert rules.html_table_problems("<table>\n<tr>\n<td>x</td>") == 1  # không đóng
+
+
+def test_commit_refuses_rebuild_that_breaks_table(monkeypatch):
+    clean = "<table>\n<tr>\n<th>初診</th>\n<td>272</td>\n</tr>\n</table>\n"
+    broken = "<table>\n<tr>\n<th>初診</th>\n開始日\n<td>272</td>\n</tr>\n</table>\n"
+    monkeypatch.setattr(svc.pl, "page_markdown", lambda c, p: clean)
+    monkeypatch.setattr(svc.E, "rebuild_markdown", lambda els: broken)
+    with pytest.raises(svc.InspectError) as ex:
+        svc._commit(
+            None, type("D", (), {"id": "d"})(), type("P", (), {"page": 1})(), {"elements": []}, "element_edit", "u", ""
+        )
+    assert ex.value.code == "rebuild_breaks_table"
+
+
+def test_html_table_with_caption_goes_to_table_element():
+    """CU có đoạn chú thích riêng (role caption) trùng chữ với <caption> trong bảng → bảng vẫn thuộc phần tử bảng."""
+    raw = _cu_raw()
+    raw["result"]["contents"][0]["paragraphs"].append(
+        {"role": "caption", "content": "表4 初診 264点", "source": "D(1,1,4.5,6,4.5,6,4.8,1,4.8)"}
+    )
+    table = "<table>\n<caption>表4 初診 264点</caption>\n<tr>\n<td>初診</td>\n<td>264点</td>\n</tr>\n</table>"
+    els = E.build_page_elements(markdown=f"## M015-2\n\n初診料は 264点\n\n{table}\n", cu_raw=raw)
+    owner = next(e for e in els if "<table>" in e["text"])
+    assert owner["label"] == "table"

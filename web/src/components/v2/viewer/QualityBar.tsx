@@ -17,6 +17,8 @@ const CODE_ORDER: WeakCode[] = [
   "reread",
   "blank_page",
   "ocr_weak",
+  "suspect_char",
+  "engine_mismatch",
   "low_confidence",
   "table_suspect",
 ];

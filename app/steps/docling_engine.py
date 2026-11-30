@@ -58,6 +58,9 @@ def _converter(do_ocr: bool, engine: str, langs: tuple[str, ...], table_mode: st
     opts.do_picture_classification = classify
     opts.generate_picture_images = classify
     opts.images_scale = scale
+    # Giữ ô chữ của trang (kèm ô OCR + confidence) sau khi chuyển đổi: page_confidences đọc chúng (tô ⚠, nguồn đối
+    # chiếu cho spot). Không bật thì Docling xoá ngay → ô OCR luôn rỗng. Nhả lại bằng release() sau mỗi trang.
+    opts.generate_parsed_pages = True
     return DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=opts)})
 
 
@@ -99,26 +102,31 @@ def _norm_box(bb, pw: float, ph: float) -> list[float] | None:
 OCR_CELL_KEEP = 0.99  # chỉ giữ ô OCR có confidence dưới mức này cho đỡ nặng docling.json
 
 
-def page_confidences(res, page: int, pw: float, ph: float) -> tuple[list[tuple[str, list[float], float]], list[dict]]:
+def page_confidences(
+    res, page: int, pw: float, ph: float
+) -> tuple[list[tuple[str, list[float], float]], list[dict], list[dict]]:
     """Confidence theo vùng mà bản xuất DoclingDocument không giữ: cụm layout (`predictions.layout.clusters`)
-    và ô chữ OCR (`cells` có `from_ocr`). Phiên bản Docling khác API thì trả rỗng — chỉ mất phần tô màu."""
+    và ô chữ OCR (`cells` có `from_ocr`). Trả (cụm, ô OCR confidence thấp, mọi ô OCR dạng gọn {t, b}) — ô gọn là
+    nguồn đối chiếu chữ cho spot (trang scan đi qua CU). Phiên bản Docling khác API thì trả rỗng."""
     try:
         pages = list(getattr(res, "pages", None) or [])
         pg = next((p for p in pages if getattr(p, "page_no", None) == page - 1), None)
         if pg is None and len(pages) == 1:
             pg = pages[0]
         if pg is None:
-            return [], []
+            return [], [], []
         clusters = []
         layout = getattr(getattr(pg, "predictions", None), "layout", None)
         for cl in getattr(layout, "clusters", None) or []:
             box, conf = _norm_box(cl.bbox, pw, ph), _num(getattr(cl, "confidence", None))
             if box and conf is not None:
                 clusters.append((str(getattr(cl, "label", "")).split(".")[-1].lower(), box, conf))
-        cells = []
-        for cell in getattr(pg, "cells", None) or []:
+        cells, text_cells = [], []
+        parsed = getattr(pg, "parsed_page", None)
+        page_cells = getattr(pg, "cells", None) or getattr(parsed, "textline_cells", None) or []
+        for cell in page_cells:
             conf = _num(getattr(cell, "confidence", None))
-            if not getattr(cell, "from_ocr", False) or conf is None or conf >= OCR_CELL_KEEP:
+            if not getattr(cell, "from_ocr", False):
                 continue
             rect = getattr(cell, "rect", None)
             raw = (
@@ -127,13 +135,16 @@ def page_confidences(res, page: int, pw: float, ph: float) -> tuple[list[tuple[s
                 else getattr(cell, "bbox", None)
             )
             box = _norm_box(raw, pw, ph) if raw is not None else None
-            if box:
-                cells.append(
-                    {"label": "ocr_text", "bbox": box, "confidence": conf, "text": str(getattr(cell, "text", ""))[:200]}
-                )
-        return clusters, cells
+            if not box:
+                continue
+            text = str(getattr(cell, "text", ""))[:200]
+            if text.strip():
+                text_cells.append({"t": text, "b": box})
+            if conf is not None and conf < OCR_CELL_KEEP:
+                cells.append({"label": "ocr_text", "bbox": box, "confidence": conf, "text": text})
+        return clusters, cells, text_cells
     except Exception:  # noqa: BLE001 — điểm phụ cho UI, không làm hỏng bước Docling
-        return [], []
+        return [], [], []
 
 
 def attach_confidence(elements: list[dict], clusters: list[tuple[str, list[float], float]]) -> None:
@@ -217,7 +228,7 @@ def analyze_with_docling(pdf: bytes, page: int, opts: DoclingOptions) -> PageAna
         if prov:
             elements.append({"label": label, "bbox": _bbox_tl(prov, pw, ph)})
 
-    clusters, ocr_cells = page_confidences(res, page, pw, ph)
+    clusters, ocr_cells, text_cells = page_confidences(res, page, pw, ph)
     attach_confidence(elements, clusters)
     elements.extend(ocr_cells)
 
@@ -226,4 +237,23 @@ def analyze_with_docling(pdf: bytes, page: int, opts: DoclingOptions) -> PageAna
     md = doc.export_to_markdown(page_no=page, image_placeholder="<!-- image -->", include_picture_classification=False)
     it = iter(placeholders)
     md = re.sub(r"<!-- image -->", lambda _m: next(it, ""), md)
-    return PageAnalysis("docling", md.strip() + "\n", scores, feats, elements)
+    release(res)
+    return PageAnalysis("docling", md.strip() + "\n", scores, feats, elements, text_cells)
+
+
+def release(res) -> None:
+    """Nhả ảnh trang + backend PDF mà ConversionResult còn giữ (images_scale 2 → vài chục MB/trang) ngay khi xong,
+    thay vì chờ GC — worker chạy hàng nghìn trang liên tục. Model (converter) vẫn giữ trong `_converter`."""
+    try:
+        for pg in getattr(res, "pages", None) or []:
+            backend = getattr(pg, "_backend", None)
+            if backend is not None:
+                backend.unload()
+                pg._backend = None
+            if getattr(pg, "_image_cache", None):
+                pg._image_cache = {}
+        backend = getattr(getattr(res, "input", None), "_backend", None)
+        if backend is not None:
+            backend.unload()
+    except Exception:  # noqa: BLE001 — dọn bộ nhớ không được làm hỏng kết quả đã có
+        pass

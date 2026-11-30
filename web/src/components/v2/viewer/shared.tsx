@@ -6,19 +6,7 @@ import { useErrorText } from "@/components/common";
 import { Badge, Button, type Tone } from "@/components/ui";
 import { ApiError, api } from "@/lib/api";
 import type { Chunk, Doc } from "@/lib/types";
-import type {
-  DocInfo,
-  DocQuality,
-  ElementLabel,
-  ElementStatus,
-  HistoryItem,
-  Insights,
-  PageElements,
-  PageText,
-  QualityGrade,
-  WeakCode,
-  WeakItem,
-} from "@/lib/v2types";
+import type { DocInfo, DocQuality, ElementLabel, ElementStatus, HistoryItem, Insights, PageElements, PageText, QualityGrade, Spot, WeakCode, WeakItem } from "@/lib/v2types";
 import { cn } from "@/lib/utils";
 
 export type ViewerTab = "pipeline" | "original" | "text" | "chunks" | "insights" | "inspect";
@@ -267,3 +255,30 @@ export function isTypingTarget(target: EventTarget | null) {
   if (!el?.closest) return false;
   return !!el.closest("input, textarea, select, [contenteditable=true], .cm-editor, [role=dialog], [role=menu], [role=listbox]");
 }
+
+
+/** Spot (chữ đáng ngờ của 精密解析): spot còn mở có lý do mạnh (lệch nguồn / chữ lạ) → danger, chỉ confidence thấp →
+ * warning, AI đã sửa → info. Spot AI đã xác nhận đúng không vẽ (mỗi trang có hàng chục). */
+export type SpotTone = "danger" | "warning" | "info";
+export function spotTone(s: Spot): SpotTone | null {
+  if (s.status === "fixed") return "info";
+  if (s.status !== "open") return null;
+  return s.reasons.some((r) => r === "mismatch" || r === "charset") ? "danger" : "warning";
+}
+export const SPOT_BORDER: Record<SpotTone, string> = {
+  danger: "border-danger",
+  warning: "border-warning",
+  info: "border-info",
+};
+export const SPOT_FILL: Record<SpotTone, string> = {
+  danger: "bg-danger/20",
+  warning: "bg-warning/25",
+  info: "bg-info/20",
+};
+export const SPOT_DOT: Record<SpotTone, string> = { danger: "bg-danger", warning: "bg-warning", info: "bg-info" };
+// viết nguyên chữ để Tailwind sinh class (không ghép "hover:" + … lúc chạy)
+export const SPOT_HOVER: Record<SpotTone, string> = {
+  danger: "hover:bg-danger/20",
+  warning: "hover:bg-warning/25",
+  info: "hover:bg-info/20",
+};

@@ -69,8 +69,9 @@ def join_wrapped_lines(text: str, min_len: int = 25) -> str:
 # ================================================================== hậu xử lý output CU
 # CU (prebuilt-layout) đọc chữ 口 ở đầu ô bảng thành ô check: "☐ 腔機能" (mất 口) hoặc "☐ 口腔" (thừa ☐).
 # Ô check thật đứng trước chữ khác (☐ 昭和, ☐ 令和) → chỉ sửa khi chữ sau là chữ hay đi liền với 口.
+KOU_FOLLOWERS = "腔唇蓋頭内角臭渇径述座"  # chữ hay đi liền sau 口
 _CU_BOX_BEFORE_KOU = re.compile(r"☐[ \t]*(?=口)")
-_CU_BOX_AS_KOU = re.compile(r"☐[ \t]*(?=[腔唇蓋頭内角臭渇径述座])")
+_CU_BOX_AS_KOU = re.compile(rf"☐[ \t]*(?=[{KOU_FOLLOWERS}])")
 
 
 def fix_cu_markdown(md: str) -> str:
@@ -462,11 +463,17 @@ def visible_text(md: str) -> str:
     return _HTML_COMMENT.sub("", md or "").strip()
 
 
+# Thẻ HTML thật (bảng của CU: <td colspan="2">, <br>, </tr>) — chỉ tên thẻ ASCII, không đụng chữ trong ngoặc nhọn
+# của văn bản (vd 〈医療法上…〉 hay <医療法上…>)
+_HTML_TAG = re.compile(r"</?[A-Za-z][A-Za-z0-9]*(?:\s[^<>]*)?/?>")
+
+
 def norm_text(s: str) -> str:
     """Chuẩn hoá để so nội dung: NFKC, bỏ chú thích HTML, ký hiệu Markdown và khoảng trắng."""
     import unicodedata
 
-    return _MD_NOISE.sub("", unicodedata.normalize("NFKC", _HTML_COMMENT.sub("", s or "")))
+    s = _HTML_TAG.sub(" ", _HTML_COMMENT.sub("", s or ""))
+    return _MD_NOISE.sub("", unicodedata.normalize("NFKC", s))
 
 
 def md_table_rows(md: str) -> list[list[str]]:
@@ -507,6 +514,8 @@ def element_weak_flags(
     Header / footer (page_header, page_footer) không có điểm yếu.
     - table_suspect: xem `table_suspect_reason`
     - reread: đã phải đọc lại bằng VLM (detail = confidence trước khi đọc lại)
+    - engine_mismatch: có spot chữ CU khác nguồn đối chiếu (lớp text PDF / OCR Docling) — detail = số spot
+    - suspect_char: có spot chữ ngoài bảng mã tiếng Nhật / chữ dị thể (岛, 圈…) — detail = các chữ đó
     """
     label = el.get("label", "text")
     flags: list[dict] = []
@@ -528,6 +537,15 @@ def element_weak_flags(
         why = table_suspect_reason(el, continues_prev=table_continues_prev, continues_next=table_continues_next)
         if why:
             flags.append({"code": "table_suspect", "severity": "warn", "detail": why})
+    # spot (spots.py): chữ đáng ngờ trong phần tử — chỉ lý do "mạnh" mới hiện cho người; spot chỉ có confidence thấp
+    # để AI kiểm tra (benchmark: lý do mạnh ~6 spot/trang bắt 70 % chữ sai; confidence thấp nhiều mà ít trúng)
+    spots = [s for s in el.get("spots") or [] if s.get("status") == "open"]
+    mismatch = sum("mismatch" in s.get("reasons", ()) for s in spots)
+    if mismatch:
+        flags.append({"code": "engine_mismatch", "severity": "warn", "detail": str(mismatch)})
+    chars = "".join(sorted({ch for s in spots for ch in s.get("chars", "")}))
+    if chars:
+        flags.append({"code": "suspect_char", "severity": "warn", "detail": chars[:20]})
     if el.get("reread_from") is not None:
         before = el["reread_from"]
         flags.append({"code": "reread", "severity": "warn", "detail": f"{float(before):.2f}" if before != "" else ""})
@@ -707,3 +725,60 @@ def chunk_coverage(chunk_text: str, elements: list[dict]) -> dict[str, float]:
         if r >= COVER_PART:
             out[e["id"]] = round(r, 3)
     return out
+
+
+# ================================================================== Kết quả AI mô tả hình
+# Câu dẫn / câu kết model hay tự thêm ("以下に…を出力します。", "Here is the table:") — không phải nội dung hình.
+_VISION_LEAD = re.compile(
+    r"^(?:以下(?:に|は|が|の)[^\n]{0,80}?(?:出力|示し|変換|記載|まとめ|読み取)[^\n]*"
+    r"|(?:here is|here's|below is|the following is)\b[^\n]*)$",
+    re.I,
+)
+_VISION_TAIL = re.compile(r"^(?:以上(?:です|となります)?[。.]?|(?:i hope|let me know)\b[^\n]*)$", re.I)
+# Một cụm ≥ 4 ký tự (có ít nhất 2 chữ / số) lặp liền nhau ≥ 8 lần = model kẹt vòng ("乳・深夜530 × 乳・深夜530 × …").
+# Dòng kẻ bảng "| :--- |" hay ô "| 0 |" không đủ 2 chữ / số nên không bị tính.
+_VISION_LOOP = re.compile(r"(.{4,60}?)\1{7,}", re.S)
+VISION_MIN_CHARS = 2
+
+
+def clean_vision_output(text: str) -> tuple[str, str | None]:
+    """Làm sạch Markdown AI trả về cho một hình. Trả (văn bản, lý do bỏ) — lý do `empty` / `repetition` thì không
+    được chèn vào trang (chèn vào sẽ đi tiếp vào chunk và làm sai căn cứ)."""
+    lines = [ln.rstrip() for ln in (text or "").strip().splitlines()]
+    while lines and (not lines[0].strip() or _VISION_LEAD.match(lines[0].strip())):
+        lines.pop(0)
+    while lines and (not lines[-1].strip() or _VISION_TAIL.match(lines[-1].strip())):
+        lines.pop()
+    out = "\n".join(lines).strip()
+    if len(re.sub(r"\W", "", out)) < VISION_MIN_CHARS:
+        return "", "empty"
+    for m in _VISION_LOOP.finditer(out):
+        if len(re.findall(r"\w", m.group(1))) >= 2:
+            return "", "repetition"
+    return out, None
+
+
+# ================================================================== Bảo toàn bảng HTML
+_TABLE_TAG_LINE = re.compile(r"^\s*</?(?:table|caption|thead|tbody|tfoot|tr|td|th)\b", re.I)
+
+
+def html_table_problems(md: str) -> int:
+    """Số chỗ hỏng của bảng HTML trong Markdown: dòng chữ lọt vào giữa <table>…</table>, mảnh bảng (<tr>/<td>) nằm
+    ngoài bảng, và <table> không đóng. Dùng để chặn mọi bước ghi đè Markdown làm hỏng bảng (0 = nguyên vẹn)."""
+    bad, inside = 0, False
+    for ln in (md or "").splitlines():
+        s = ln.strip()
+        if not s:
+            continue
+        low = s.lower()
+        if low.startswith("<table"):
+            if inside:
+                bad += 1  # mở bảng mới khi bảng trước chưa đóng
+            inside = True
+        elif inside and not s.startswith("<"):
+            bad += 1  # dòng chữ thường giữa các dòng thẻ bảng
+        elif not inside and _TABLE_TAG_LINE.match(s):
+            bad += 1  # mảnh bảng ngoài bảng
+        if "</table>" in low:
+            inside = False
+    return bad + int(inside)

@@ -178,14 +178,16 @@ def test_docling_attach_confidence_and_page_confidences_without_docling():
     cell = NS(from_ocr=True, confidence=0.4, text="1,250点", rect=None, bbox=Box(10, 60, 40, 70))
     clean = NS(from_ocr=True, confidence=0.999, text="ok", rect=None, bbox=Box(0, 80, 10, 90))
     res = NS(pages=[NS(page_no=0, predictions=NS(layout=NS(clusters=[cluster])), cells=[cell, clean])])
-    clusters, cells = page_confidences(res, 1, 100.0, 100.0)
+    clusters, cells, text_cells = page_confidences(res, 1, 100.0, 100.0)
     assert clusters == [("table", [0.0, 0.0, 0.5, 0.5], 0.66)]
     assert cells == [{"label": "ocr_text", "bbox": [0.1, 0.6, 0.4, 0.7], "confidence": 0.4, "text": "1,250点"}]
+    # mọi ô OCR (kể cả confidence cao) được giữ dạng gọn làm nguồn đối chiếu cho spot
+    assert text_cells == [{"t": "1,250点", "b": [0.1, 0.6, 0.4, 0.7]}, {"t": "ok", "b": [0.0, 0.8, 0.1, 0.9]}]
     els = [{"label": "table", "bbox": [0.0, 0.0, 0.48, 0.5]}, {"label": "text", "bbox": [0.6, 0.6, 0.9, 0.9]}]
     attach_confidence(els, clusters)
     assert els[0]["confidence"] == 0.66 and "confidence" not in els[1]
     # API khác phiên bản → không vỡ, chỉ trả rỗng
-    assert page_confidences(object(), 1, 100.0, 100.0) == ([], [])
+    assert page_confidences(object(), 1, 100.0, 100.0) == ([], [], [])
 
 
 def test_fix_cu_markdown_restores_kou_but_keeps_real_checkboxes():

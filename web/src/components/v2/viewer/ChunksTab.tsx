@@ -28,6 +28,7 @@ import {
   useChunkIndex,
 } from "./ChunkList";
 import { ChunkSourcePane } from "./ChunkSourcePane";
+import { ResizeHandle, usePanelWidth } from "./viewport";
 import { reviewStage } from "./ReviewGate";
 import { QueryError, type ViewerTab, bookToPdf, isTypingTarget, useDocMeta, useQuality, vk } from "./shared";
 
@@ -46,6 +47,11 @@ const EDITABLE = ["chunk_review", "indexed"];
 function pdfRange(doc: Doc | undefined, c: Pick<Chunk, "page_from" | "page_to">): [number, number] {
   return doc ? [bookToPdf(doc, c.page_from), bookToPdf(doc, c.page_to)] : [c.page_from, c.page_to];
 }
+
+// Cột danh sách chunk: mặc định 22rem như cũ, 16–36rem. Ngăn 原本: mặc định ~ nửa phần còn lại ở màn 1440px,
+// 20–64rem; cột nội dung giữa luôn giữ tối thiểu 20rem (grid minmax) nên kéo quá tay cũng không bị đè mất.
+const LIST = { key: "hoken.chunks.listWidth", def: 352, min: 256, max: 576 };
+const SOURCE = { key: "hoken.chunks.sourceWidth", def: 544, min: 320, max: 1024 };
 
 export function ChunksTab({
   docId,
@@ -70,6 +76,8 @@ export function ChunksTab({
 
   // Bộ lọc: đang dừng ở チャンクレビュー → mặc định chỉ hiện chunk cần xem
   const [filter, setFilter] = useState<ChunkFilter | null>(null);
+  const listWidth = usePanelWidth(LIST);
+  const sourceWidth = usePanelWidth(SOURCE);
   useEffect(() => {
     if (d && filter === null) setFilter(reviewing ? "issues" : "all");
   }, [d, filter, reviewing]);
@@ -227,11 +235,15 @@ export function ChunksTab({
     <div
       className={cn(
         "grid min-h-0 flex-1 grid-cols-1",
-        source ? "lg:grid-cols-[22rem_minmax(0,1fr)_minmax(0,1fr)]" : "lg:grid-cols-[22rem_minmax(0,1fr)]",
+        source
+          ? "lg:grid-cols-[minmax(0,var(--list-w))_minmax(20rem,1fr)_minmax(0,var(--src-w))]"
+          : "lg:grid-cols-[minmax(0,var(--list-w))_minmax(20rem,1fr)]",
       )}
+      style={{ "--list-w": `${listWidth.width}px`, "--src-w": `${sourceWidth.width}px` } as React.CSSProperties}
     >
       {/* ------------------------------------------------ danh sách */}
-      <aside className="flex max-h-[45vh] min-h-0 flex-col border-b border-border bg-card lg:max-h-none lg:border-b-0 lg:border-r">
+      <aside className="relative flex max-h-[45vh] min-h-0 flex-col border-b border-border bg-card lg:max-h-none lg:border-b-0 lg:border-r">
+        <ResizeHandle edge="right" panel={listWidth} label={t("viewer.resize.list")} className="md:hidden lg:block" />
         <div className="flex flex-col gap-2.5 border-b border-border p-3">
           <div className="flex gap-2">
             <div className="relative min-w-0 flex-1">
@@ -558,6 +570,7 @@ export function ChunksTab({
           focus={focusPage}
           onInspect={(p) => onGo("inspect", p)}
           onClose={() => setSource(false)}
+          panel={sourceWidth}
         />
       )}
     </div>

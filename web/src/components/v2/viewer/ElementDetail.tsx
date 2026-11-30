@@ -2,7 +2,7 @@ import { markdown as mdLang } from "@codemirror/lang-markdown";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import CodeMirror, { EditorView } from "@uiw/react-codemirror";
 import { Braces, Check, ChevronLeft, ImageOff, Pencil, Save, Sparkles, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Markdown, useToastError } from "@/components/common";
@@ -11,7 +11,17 @@ import { api } from "@/lib/api";
 import type { Element, PageElements } from "@/lib/v2types";
 import { cn, fmtDateTime } from "@/lib/utils";
 import { PromptDialog } from "./parts";
-import { LabelChip, OrderBadge, StatusChip, WeakChip, elementImageUrl, invalidateAfterEdit, vk } from "./shared";
+import {
+  LabelChip,
+  OrderBadge,
+  SPOT_DOT,
+  StatusChip,
+  WeakChip,
+  elementImageUrl,
+  invalidateAfterEdit,
+  spotTone,
+  vk,
+} from "./shared";
 
 function Crop({ docId, page, el }: { docId: string; page: number; el: Element }) {
   const { t } = useTranslation();
@@ -55,6 +65,70 @@ function RawJson({ docId, page, eid }: { docId: string; page: number; eid: strin
   );
 }
 
+/** Chữ đáng ngờ (spot) của phần tử: chữ đọc được, AI đọc lại, lý do. Bấm → tô khung trên ảnh trang. */
+function SpotList({ el, selected, onSelect }: { el: Element; selected: string | null; onSelect: (id: string) => void }) {
+  const { t } = useTranslation();
+  const selRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (selected) selRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [selected]);
+  const spots = el.spots ?? [];
+  const shown = spots.filter((s) => spotTone(s) !== null);
+  const verified = spots.length - shown.length;
+  return (
+    <div className="space-y-1.5">
+      {shown.length === 0 && <p className="text-xs text-muted-foreground">{t("viewer.spot.none")}</p>}
+      <ul className="divide-y divide-border rounded-lg border border-border">
+        {shown.map((s) => {
+          const tone = spotTone(s)!;
+          const isSel = selected === s.id;
+          const ai = s.vlm && s.vlm.replace(/\s/g, "") !== s.text.replace(/\s/g, "") ? s.vlm : "";
+          return (
+            <li key={s.id}>
+              <button
+                ref={isSel ? selRef : undefined}
+                type="button"
+                onClick={() => onSelect(s.id)}
+                aria-pressed={isSel}
+                className={cn(
+                  "flex w-full items-start gap-2 px-3 py-2 text-left text-dense hover:bg-accent/60",
+                  isSel && "bg-accent",
+                )}
+              >
+                <span aria-hidden className={cn("mt-1.5 size-2 shrink-0 rounded-full", SPOT_DOT[tone])} />
+                <span className="min-w-0 flex-1 space-y-0.5">
+                  <span className="flex flex-wrap items-baseline gap-x-2">
+                    <span className="text-xs text-muted-foreground">{t("viewer.spot.read")}</span>
+                    <span className="font-mono font-medium break-all">{s.text}</span>
+                    <span className="text-xs text-muted-foreground">{t(`viewer.spot.status.${s.status}`)}</span>
+                  </span>
+                  {ai && (
+                    <span className="flex flex-wrap items-baseline gap-x-2">
+                      <span className="text-xs text-muted-foreground">{t("viewer.spot.ai")}</span>
+                      <span className="font-mono break-all">{ai}</span>
+                    </span>
+                  )}
+                  {s.ref && (
+                    <span className="flex flex-wrap items-baseline gap-x-2">
+                      <span className="text-xs text-muted-foreground">{t("viewer.spot.other")}</span>
+                      <span className="font-mono break-all">{s.ref}</span>
+                    </span>
+                  )}
+                  <span className="block text-xs text-muted-foreground">
+                    {s.reasons.map((r) => t(`viewer.spot.reason.${r}`)).join(" · ")}
+                    {s.confidence !== null && ` · ${s.confidence.toFixed(2)}`}
+                  </span>
+                </span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      {verified > 0 && <p className="text-xs text-muted-foreground">{t("viewer.spot.verifiedCount", { n: verified })}</p>}
+    </div>
+  );
+}
+
 function Section({ title, children }: { title: React.ReactNode; children: React.ReactNode }) {
   return (
     <section className="space-y-2">
@@ -71,12 +145,16 @@ export function ElementDetail({
   el,
   canEdit,
   onBack,
+  selectedSpot = null,
+  onSelectSpot,
 }: {
   docId: string;
   page: number;
   el: Element | undefined;
   canEdit: boolean;
   onBack: () => void;
+  selectedSpot?: string | null;
+  onSelectSpot?: (id: string) => void;
 }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
@@ -181,6 +259,12 @@ export function ElementDetail({
                 <WeakChip key={i} code={w.code} severity={w.severity} detail={w.detail} muted={el.status !== "weak"} />
               ))}
             </div>
+          </Section>
+        )}
+
+        {(el.spots?.length ?? 0) > 0 && (
+          <Section title={t("viewer.spot.title")}>
+            <SpotList el={el} selected={selectedSpot} onSelect={(id) => onSelectSpot?.(id)} />
           </Section>
         )}
 

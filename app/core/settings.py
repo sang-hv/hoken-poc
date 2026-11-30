@@ -63,6 +63,8 @@ class BootstrapSettings:
 
     jwt_secret: str = field(default="", repr=False)
     session_hours: int = 12
+    # Tạm dừng sau OCR: không tạo job chunk (để thử riêng phần đọc tài liệu). Bỏ biến → chạy đủ như bình thường.
+    stop_after_ocr: bool = False
 
     @property
     def is_prod(self) -> bool:
@@ -118,6 +120,7 @@ def settings_from_env() -> BootstrapSettings:
         sqs_queue_url_prefix=_env("SQS_QUEUE_URL_PREFIX"),
         jwt_secret=_env("JWT_SECRET"),
         session_hours=int(_env("SESSION_HOURS", "12") or 12),
+        stop_after_ocr=_env("PIPELINE_STOP_AFTER_OCR").lower() in ("1", "true", "yes", "on"),
     )
 
 

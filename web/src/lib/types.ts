@@ -201,6 +201,8 @@ export interface ProviderField {
 export interface ProviderStatus {
   type_env: string;
   type: string | null;
+  /** LLM theo mục đích (llm_chunk / llm_chat / llm_ocr) chưa có cấu hình riêng → dùng chung component này */
+  inherits?: string;
   service?: string;
   ok: boolean;
   error?: EnvError;

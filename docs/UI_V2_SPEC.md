@@ -45,7 +45,9 @@ Pipeline tự chạy hết để khách chat được ngay; **không bỏ** vi�
 
 Mã điểm yếu (`code`): `low_confidence` · `picture_no_desc` (hình chưa có mô tả) · `missing_text` (vùng có chữ nhưng
 đọc ra rỗng/quá ngắn) · `table_suspect` (bảng gộp ô / tràn trang / số cột lệch) · `reread` (đã phải đọc lại bằng
-VLM) · `blank_page` · `ocr_weak` (trang scan, điểm OCR thấp).
+VLM) · `blank_page` · `ocr_weak` (trang scan, điểm OCR thấp) · `engine_mismatch` (chữ 精密解析 khác nguồn đối chiếu) ·
+`suspect_char` (chữ ngoài bảng mã tiếng Nhật / chữ dị thể). Phần tử từ 精密解析 có thêm `spots[]` (khung chữ đáng ngờ
+mức dòng, xem docs/STATUS.md) để UI khoanh đúng chỗ cần nhìn.
 
 ## API — Tài liệu
 

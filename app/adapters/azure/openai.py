@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from app.adapters.azure._auth import headers_for
-from app.adapters.openai_common import parse_chat, post_json, to_openai_messages
+from app.adapters.openai_common import post_chat, post_json, to_openai_messages
 from app.ports import ChatMessage, ChatResult
 
 SCOPE = "https://cognitiveservices.azure.com/.default"
@@ -20,6 +20,7 @@ class AzureOpenAILLM:
         self.api_version = cfg.get("api_version") or "2024-10-21"
         self.temperature = cfg.get("temperature")
         self.seed = cfg.get("seed")
+        self.reasoning = cfg.get("reasoning") or ""
         self.headers = headers_for(cfg, secrets, SCOPE)
 
     @classmethod
@@ -38,7 +39,9 @@ class AzureOpenAILLM:
             payload["temperature"] = float(self.temperature)
         if self.seed not in (None, ""):
             payload["seed"] = int(self.seed)
-        return parse_chat(post_json(url, self.headers(), payload))
+        if self.reasoning:  # model suy luận của Azure (GPT-5.x…): "minimal" là mức thấp nhất
+            payload["reasoning_effort"] = "minimal" if self.reasoning == "off" else self.reasoning
+        return post_chat(url, self.headers(), payload, "max_completion_tokens")
 
     def health(self) -> None:
         self.chat([ChatMessage("user", "ping")], max_tokens=16)

@@ -68,7 +68,7 @@ def ask(c, question: str, history: list[dict[str, str]], k: int | None = None) -
     }
     if not hits or hits[0].score < opts.chat.min_score:
         return {**out, "answer": "", "cited": [], "handoff": True, "reason": "no_source"}
-    llm = c.config.adapter("llm")
+    llm = c.config.adapter("llm_chat")
     t1 = time.monotonic()
     res = llm.chat(build_messages(question, history, hits, opts.chat), json_mode=True, max_tokens=1200)
     out["ms"]["llm"] = int((time.monotonic() - t1) * 1000)

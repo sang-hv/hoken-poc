@@ -15,7 +15,8 @@ DEFAULT_VISION_PROMPT = (
     "You convert a figure from a Japanese dental insurance document into text. "
     "If it is a flowchart or diagram, output Mermaid inside ```mermaid. "
     "If it is a table, output a Markdown table. Keep all Japanese text and numbers (especially 点) exactly. "
-    "Output only the result."
+    "Output only the result: no introduction or closing sentence. Write each piece of text once — never repeat. "
+    "If the figure is mostly running text, transcribe it as plain Markdown."
 )
 
 DEFAULT_RERUN_PROMPT = (

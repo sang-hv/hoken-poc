@@ -12,7 +12,8 @@ description: Kiến trúc khu A (nạp tài liệu) của 保険AI Bot — port/
 2. **Mọi adapter có test hợp đồng** trong `tests/test_contracts.py` (cùng một bộ test cho memory / Postgres / moto / Azurite).
    Thêm adapter mới = thêm một `pytest.param` vào đúng hàm `_stores/_queues/_blobs/_secrets/_searches`.
 3. **Content Understanding luôn là Azure**, kể cả khi hạ tầng còn lại là AWS hoặc Local. Hạ tầng AWS (prod)
-   gọi CU bằng key: `CU_AUTH=key`, `CU_API_KEY` để ở Secrets Manager → `secrets` của task ECS.
+   gọi CU bằng key: chỉ cần `CU_ENDPOINT` + `CU_API_KEY` (key ở Secrets Manager → `secrets` của task ECS);
+   có `<X>_API_KEY` thì `<X>_AUTH` tự là `key`.
 4. Prod (`APP_ENV=prod`) không nhận adapter Local (`specs_for` lọc bỏ).
 
 ## 4 lớp cấu hình — đặt cấu hình mới ở đâu?

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 
-from app.adapters.aws._session import session
+from app.adapters.aws._session import bedrock_client
 from app.ports import ChatMessage, ChatResult
 
 
@@ -16,7 +16,7 @@ def _extract_json(text: str) -> str:
 
 class BedrockLLM:
     def __init__(self, cfg: dict, secrets: dict):
-        self.client = session(cfg.get("region") or "ap-northeast-1", cfg, secrets).client("bedrock-runtime")
+        self.client = bedrock_client(cfg, secrets)
         self.models = {
             "main": cfg["model_id"],
             "mini": cfg.get("mini_model_id") or cfg["model_id"],
@@ -44,7 +44,14 @@ class BedrockLLM:
             cfg["temperature"] = float(self.temperature)
         res = self.client.converse(modelId=self.models[tier], messages=conv, system=system, inferenceConfig=cfg)
         text = "".join(p.get("text", "") for p in res["output"]["message"]["content"])
-        usage = res.get("usage", {})
+        usage = dict(res.get("usage", {}))
+        # Claude mới luôn suy luận: hết token trước khi trả lời → gọi lại một lần với giới hạn lớn hơn (×4, trần 16000)
+        if res.get("stopReason") == "max_tokens" and not text.strip() and max_tokens < 16000:
+            cfg["maxTokens"] = min(16000, max_tokens * 4)
+            res = self.client.converse(modelId=self.models[tier], messages=conv, system=system, inferenceConfig=cfg)
+            text = "".join(p.get("text", "") for p in res["output"]["message"]["content"])
+            again = res.get("usage", {})
+            usage = {k: usage.get(k, 0) + again.get(k, 0) for k in ("inputTokens", "outputTokens")}
         return ChatResult(
             _extract_json(text) if json_mode else text,
             {"prompt_tokens": usage.get("inputTokens", 0), "completion_tokens": usage.get("outputTokens", 0)},
@@ -56,7 +63,7 @@ class BedrockLLM:
 
 class BedrockEmbedder:
     def __init__(self, cfg: dict, secrets: dict):
-        self.client = session(cfg.get("region") or "ap-northeast-1", cfg, secrets).client("bedrock-runtime")
+        self.client = bedrock_client(cfg, secrets)
         self.model = cfg["model_id"]
         self.dims = int(cfg.get("dims") or 1024)
 

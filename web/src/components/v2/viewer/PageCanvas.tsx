@@ -3,14 +3,16 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Element, PageElements } from "@/lib/v2types";
 import { cn } from "@/lib/utils";
-import { labelColor, pageImageUrl } from "./shared";
+import { SPOT_BORDER, SPOT_FILL, SPOT_HOVER, labelColor, pageImageUrl, spotTone } from "./shared";
 
 function worstSeverity(el: Element): "warn" | "error" | null {
   if (el.status !== "weak" || !el.weak.length) return el.status === "weak" ? "warn" : null;
   return el.weak.some((w) => w.severity === "error") ? "error" : "warn";
 }
 
-/** Ảnh trang + khung phần tử (màu theo loại, số thứ tự đọc ở góc trên-trái, điểm yếu viền nét đứt). */
+/** Ảnh trang + khung phần tử (màu theo loại, số thứ tự đọc ở góc trên-trái, điểm yếu viền nét đứt)
+ * + khung chữ đáng ngờ (spot) nằm trên cùng: đỏ = cần xem (lệch nguồn / chữ lạ), vàng = độ tin cậy thấp,
+ * xanh = AI đã sửa. Bấm spot → mở phần tử chứa nó. */
 export function PageCanvas({
   docId,
   page,
@@ -20,6 +22,9 @@ export function PageCanvas({
   selected,
   onHover,
   onSelect,
+  showSpots = true,
+  selectedSpot = null,
+  onSelectSpot,
 }: {
   docId: string;
   page: number;
@@ -29,11 +34,15 @@ export function PageCanvas({
   selected: string | null;
   onHover: (id: string | null) => void;
   onSelect: (id: string) => void;
+  showSpots?: boolean;
+  selectedSpot?: string | null;
+  onSelectSpot?: (elementId: string, spotId: string) => void;
 }) {
   const { t } = useTranslation();
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
   const selRef = useRef<HTMLButtonElement>(null);
+  const spotRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     setLoaded(false);
@@ -42,6 +51,9 @@ export function PageCanvas({
   useEffect(() => {
     if (selected) selRef.current?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
   }, [selected, loaded]);
+  useEffect(() => {
+    if (selectedSpot) spotRef.current?.scrollIntoView({ block: "center", inline: "nearest", behavior: "smooth" });
+  }, [selectedSpot, loaded]);
 
   const size = data?.image_size;
   const aspect = size && size[0] > 0 && size[1] > 0 ? `${size[0]} / ${size[1]}` : "1 / 1.414";
@@ -115,6 +127,43 @@ export function PageCanvas({
               </button>
             );
           })}
+        {loaded &&
+          showSpots &&
+          data?.elements.flatMap((el) =>
+            (el.spots ?? []).map((s) => {
+              const tone = spotTone(s);
+              if (!tone) return null;
+              const isSel = selectedSpot === s.id;
+              const [x0, y0, x1, y1] = s.bbox;
+              const reasons = s.reasons.map((r) => t(`viewer.spot.reason.${r}`)).join(" · ");
+              const tip = t("viewer.spot.tip", { status: t(`viewer.spot.status.${s.status}`), text: s.text, reasons });
+              return (
+                <button
+                  key={`${el.id}:${s.id}`}
+                  ref={isSel ? spotRef : undefined}
+                  type="button"
+                  title={tip}
+                  aria-label={tip}
+                  aria-pressed={isSel}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectSpot?.(el.id, s.id);
+                  }}
+                  className={cn(
+                    "absolute z-20 cursor-pointer rounded-[2px] border-[1.5px] outline-none transition-colors",
+                    SPOT_BORDER[tone],
+                    isSel ? cn(SPOT_FILL[tone], "z-30 ring-2 ring-ring ring-offset-1 ring-offset-white") : SPOT_HOVER[tone],
+                  )}
+                  style={{
+                    left: `calc(${x0 * 100}% - 2px)`,
+                    top: `calc(${y0 * 100}% - 2px)`,
+                    width: `calc(${Math.max(0.3, (x1 - x0) * 100)}% + 4px)`,
+                    height: `calc(${Math.max(0.3, (y1 - y0) * 100)}% + 4px)`,
+                  }}
+                />
+              );
+            }),
+          )}
       </div>
     </div>
   );

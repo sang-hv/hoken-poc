@@ -20,12 +20,14 @@ from typing import Any
 from app.core.util import now_iso
 from app.domain.models import DocStatus, Document, Page, PageStatus
 from app.ports import ChatMessage
+from app.services import ai_cache
 from app.services import pipeline as pl
 from app.services.config_service import NotConfigured
 from app.services.container import Container
 from app.services.jobs import emit
 from app.steps import elements as E
 from app.steps import rules
+from app.steps import spots as S
 from app.steps.common import crop_png, k_page, k_source, render_page_png
 from app.steps.parser import PARSER_ENGINES
 
@@ -35,7 +37,16 @@ ELEMENTS = "elements.json"
 LOG = "inspect_log.json"
 STATE_VERSION = 1
 AUTO = "auto"
-AUTO_REREAD_MAX_PER_PAGE = 10
+AUTO_REREAD_MAX_PER_PAGE = 30
+# Trần token output cho mọi lần AI đọc ảnh: rộng tay để không bao giờ bị cắt cụt (chỉ trả tiền token thực dùng);
+# 8000 = mức nhiều model vision cho phép — đặt cao hơn trần của model thì API báo lỗi 400.
+AI_MAX_TOKENS = 8000
+# AI kiểm tra mọi spot của trang (chặn trên an toàn = spots.MAX_SPOTS). Benchmark 11 trang: giới hạn 30/trang làm
+# lọt lỗi ở trang dày (壮瞥町 → 壮啓町); kiểm tra hết + ngưỡng 0.9 → bắt 95 % chữ sai.
+AUTO_SPOT_MAX_PER_PAGE = 600  # = spots.MAX_SPOTS: trang bảng dày (sách 赤本) có 200–400 spot
+SPOT_BATCH = 10  # spot mỗi lần gọi AI (Bedrock ≤ 20 ảnh/lần): ~75 spot/trang → ~8 lần gọi
+SPOT_PURPOSE = "spot.v4"  # đổi khi sửa SPOT_SYSTEM / cách gộp → khoá cache mới (v4: ảnh 4×)
+ELEMENT_PURPOSE = "element.v2"
 SCORE_MAX_PAGES = 5
 READY = (PageStatus.review, PageStatus.approved)
 PUBLIC = (
@@ -50,6 +61,7 @@ PUBLIC = (
     "status",
     "edited_by",
     "edited_at",
+    "spots",
 )
 
 # Dấu nhận biết trong prompt (mock dev `scripts/demo/mock_inspect.py` dựa vào đây)
@@ -133,6 +145,21 @@ def _page_png(c: Container, doc_id: str, n: int) -> bytes:
     return png
 
 
+# Ảnh cho AI đọc lại: render riêng ở 4× (288 DPI) từ PDF gốc — ảnh hiển thị (image.png, 2× = 144 DPI) làm mờ chữ
+# nhỏ trong bảng dày (×, 十, số 3/8, chữ Hán nét nhiều). Không lưu (≈ 25 MB / trang); bản scan có DPI thấp hơn
+# thì 4× chỉ phóng to, không hại. PDF gốc lỗi / thiếu → dùng ảnh 2× sẵn có.
+AI_SCALE = 4.0
+
+
+def _ai_png(c: Container, doc_id: str, n: int) -> bytes:
+    try:
+        png, _ = render_page_png(c.blob.get(k_source(doc_id)), n, AI_SCALE)
+        return png
+    except Exception as ex:  # noqa: BLE001
+        log.warning("inspect.ai_png_failed doc=%s page=%s error=%s", doc_id, n, type(ex).__name__)
+        return _page_png(c, doc_id, n)
+
+
 def _neighbours(c: Container, doc_id: str, n: int) -> tuple[bool, bool]:
     prev = c.repo.get_page(doc_id, n - 1) if n > 1 else None
     cur = c.repo.get_page(doc_id, n)
@@ -162,7 +189,25 @@ def _build(c: Container, doc: Document, p: Page, markdown: str) -> tuple[list[di
     )
     for e in els:
         e.update(status="", edited_by="", edited_at="")
+    if cu_raw:
+        _attach_spots(c, doc, p, els, cu_raw, meta, tokens, markdown)
     return els, meta.get("image_size")
+
+
+def _attach_spots(
+    c: Container, doc: Document, p: Page, els: list[dict], cu_raw: dict, meta: dict, tokens, markdown: str
+) -> None:
+    """Spot chữ đáng ngờ của CU (spots.py). Nguồn đối chiếu: lớp text (PDF số, chính xác) hoặc ô OCR của Docling
+    (trang scan). Lỗi ở đây chỉ làm mất spot của trang, không chặn dựng phần tử."""
+    try:
+        if _scanned(p):
+            ref = [(str(x.get("t", "")), x["b"]) for x in meta.get("text_cells") or [] if x.get("b")]
+        else:
+            toks = tokens or E.pdfium_tokens(c.blob.get(k_source(doc.id)), p.page)
+            ref = [(t.text, t.bbox) for t in toks]
+        S.attach(els, S.find_spots(cu_raw, ref, weak_below=S.LOW_BELOW, markdown=markdown))
+    except Exception as e:  # noqa: BLE001
+        log.warning("inspect.spots_failed doc=%s page=%s error=%s", doc.id, p.page, type(e).__name__)
 
 
 def assess(c: Container, doc: Document, p: Page, state: dict, markdown: str | None = None) -> dict:
@@ -214,7 +259,7 @@ def _carry_over(old: list[dict], new: list[dict]) -> None:
     for e in new:
         o = by_id.get(e["id"])
         if o and o["label"] == e["label"] and o.get("text", "").strip() == e.get("text", "").strip():
-            for k in ("status", "edited_by", "edited_at", "source", "confidence", "reread_from", "initial"):
+            for k in ("status", "edited_by", "edited_at", "source", "confidence", "reread_from", "initial", "spots"):
                 if k in o:
                     e[k] = o[k]
 
@@ -330,7 +375,12 @@ def _fmt(conf) -> str:
 def _commit(c: Container, doc: Document, p: Page, state: dict, source: str, actor: str, note: str) -> int:
     """Ghép lại Markdown của trang từ phần tử → phiên bản mới (nếu khác) → đánh giá lại → lưu. Trả số phiên bản."""
     md = E.rebuild_markdown(state["elements"])
-    if md.strip() != pl.page_markdown(c, p).strip():
+    current = pl.page_markdown(c, p)
+    # Chốt chặn: bản ghép lại không được làm hỏng bảng HTML hơn bản đang có (vd phần tử chia bảng sai) → không lưu
+    if rules.html_table_problems(md) > rules.html_table_problems(current):
+        log.warning("inspect.commit_rejected doc=%s page=%s reason=table_broken", doc.id, p.page)
+        raise InspectError("rebuild_breaks_table")
+    if md.strip() != current.strip():
         p = pl.save_version(c, p, md, source, actor, note=note)
     state["md_version"] = p.current_version
     assess(c, doc, p, state, md)
@@ -440,9 +490,10 @@ def accept_element(c: Container, doc_id: str, n: int, eid: str, actor: str) -> d
     return public(e)
 
 
-def _llm(c: Container):
+def _llm(c: Container, purpose: str = "llm_ocr"):
+    """LLM theo mục đích (config_service.LLM_PURPOSES): mặc định đọc lại OCR / chấm trang bằng ảnh."""
     try:
-        return c.config.adapter("llm")
+        return c.config.adapter(purpose)
     except NotConfigured as e:
         raise InspectError("llm_not_configured") from e
 
@@ -461,21 +512,26 @@ def reread_guide(c: Container, override: str = "") -> str:
     return override.strip() or _opts(c).quality.reread_prompt
 
 
-def _vlm_read(llm, png: bytes, e: dict, prompt: str = "", guide: str = "") -> tuple[str, float | None]:
+def _vlm_read(
+    llm, png: bytes, e: dict, prompt: str = "", guide: str = "", *, c: Container | None = None, doc_id: str = ""
+) -> tuple[str, float | None]:
+    """Đọc lại một phần tử bằng VLM. Có `c` + `doc_id` → qua cache (luồng tự động / 「弱点をAIで修正」); người bấm
+    đọc lại từng phần tử thì gọi thẳng (muốn một lần đọc mới)."""
     user = f"Region type: {e['label']}\nCurrent text:\n{e.get('text') or e.get('raw_text') or '(empty)'}"
     if prompt:
         user += f"\n\nInstruction from reviewer:\n{prompt}"
     from app.domain.options import DEFAULT_REREAD_PROMPT
 
-    res = llm.chat(
-        [
-            ChatMessage("system", reread_system(guide or DEFAULT_REREAD_PROMPT)),
-            ChatMessage("user", user, [crop_png(png, e["bbox"])]),
-        ],
-        tier="vision",
-        json_mode=True,
-        max_tokens=4000,
-    )
+    messages = [
+        ChatMessage("system", reread_system(guide or DEFAULT_REREAD_PROMPT)),
+        ChatMessage("user", user, [crop_png(png, e["bbox"])]),
+    ]
+    if c is not None and doc_id:
+        res, _ = ai_cache.chat(
+            c, doc_id, llm, messages, purpose=ELEMENT_PURPOSE, tier="vision", json_mode=True, max_tokens=AI_MAX_TOKENS
+        )
+    else:
+        res = llm.chat(messages, tier="vision", json_mode=True, max_tokens=AI_MAX_TOKENS)
     data = _parse_json(res.text)
     md = data.get("markdown") if data else None
     if not isinstance(md, str):
@@ -506,7 +562,7 @@ def reread_element(c: Container, doc_id: str, n: int, eid: str, prompt: str, act
     llm = _llm(c)
     state = load_state(c, doc, p)
     e = _element(state, eid)
-    md, conf = _vlm_read(llm, _page_png(c, doc_id, n), e, prompt, reread_guide(c))
+    md, conf = _vlm_read(llm, _ai_png(c, doc_id, n), e, prompt, reread_guide(c))
     summary = _apply_reread(e, md, conf, actor, auto=False)
     v = _commit(c, doc, p, state, "element_reread", actor, eid)
     _log(
@@ -556,21 +612,25 @@ def fix_weak(
         if not p or p.status not in READY:
             continue
         state = load_state(c, doc, p)
-        png = _page_png(c, doc_id, n)
+        png = _ai_png(c, doc_id, n)
         changed = []
         for eid in eids:
             e = next((x for x in state["elements"] if x["id"] == eid), None)
             if e is None or e.get("status") != "weak":
                 continue
             try:
-                md, conf = _vlm_read(llm, png, e, guide=guide)
+                md, conf = _vlm_read(llm, png, e, guide=guide, c=c, doc_id=doc_id)
             except Exception as ex:  # noqa: BLE001 — một phần tử lỗi không chặn phần còn lại
                 log.warning("inspect.fix_failed doc=%s page=%s element=%s error=%s", doc_id, n, eid, type(ex).__name__)
                 continue
             changed.append(_apply_reread(e, md, conf, actor, auto=False))
         if not changed:
             continue
-        v = _commit(c, doc, p, state, "element_reread", actor, "fix-weak")
+        try:
+            v = _commit(c, doc, p, state, "element_reread", actor, "fix-weak")
+        except InspectError as ex:  # ghép lại làm hỏng bảng → bỏ kết quả trang này, giữ bản cũ
+            emit(c, doc_id, "inspect.commit_rejected", "warn", page=n, reason=ex.code)
+            continue
         at = now_iso()
         for s in changed:
             eid = s.split(" ", 1)[0]
@@ -767,59 +827,259 @@ def score_pages(c: Container, doc_id: str, pages: list[int] | None, actor: str) 
 
 
 def prepare_document(c, doc_id: str) -> None:
-    """Gọi trong luồng tự động (sau nối trang, trước khi tự duyệt): dựng phần tử cho mọi trang, tự gọi VLM đọc lại
-    phần tử có confidence dưới `quality.auto_vlm_below` (đánh dấu `reread`, vẫn chờ người xác nhận), tính chất
-    lượng. Lỗi dựng phần tử của một trang được ném ra (bước auto_review ghi `auto.prepare_failed`)."""
+    """Gọi trong luồng tự động (sau nối trang, trước khi tự duyệt): dựng phần tử cho mọi trang, rồi (có LLM):
+    - AI kiểm tra từng spot (chữ đáng ngờ của CU, spots.py) bằng ảnh cắt cỡ một dòng: khớp chữ CU → `verified`,
+      khác → sửa đúng chữ đó trong phần tử (đánh dấu `reread`, vẫn chờ người xác nhận);
+    - phần tử có confidence dưới `quality.auto_vlm_below` mà không có spot (trang Docling / pdfium) → đọc lại cả vùng.
+    Mọi lời gọi AI đi qua cache (ai_cache). Lỗi một spot / phần tử chỉ được ghi log, không chặn phần còn lại; lỗi
+    dựng phần tử của một trang được ném ra (bước auto_review ghi `auto.prepare_failed`)."""
     doc = _doc(c, doc_id)
     q = _opts(c).quality
-    guide = q.reread_prompt
     try:
-        llm = c.config.adapter("llm")
+        llm = c.config.adapter("llm_ocr")
     except NotConfigured:
         llm = None
+    stats: dict[str, int] = {}
     for p in sorted(c.repo.list_pages(doc_id), key=lambda x: x.page):
         if p.status not in READY:
             continue
         state = load_state(c, doc, p)
-        if llm is None:
+        if llm is not None:
+            _auto_fix_page(c, doc, p, state, llm, q, stats)
+    if stats:  # chỉ số đếm (không nội dung) — đủ khoá cho chuỗi dịch events.auto.spots
+        emit(
+            c,
+            doc_id,
+            "auto.spots",
+            **{k: stats.get(k, 0) for k in ("verified", "fixed", "unresolved", "failed", "cached")},
+        )
+
+
+def _auto_fix_page(c: Container, doc: Document, p: Page, state: dict, llm, q, stats: dict[str, int]) -> None:
+    low = [
+        e
+        for e in state["elements"]
+        if e.get("confidence") is not None
+        and float(e["confidence"]) < q.auto_vlm_below
+        and e.get("status") not in rules.DONE_STATUSES
+        and "reread_from" not in e
+        and e["label"] not in rules.HEADER_FOOTER
+        and not e.get("spots")  # phần tử CU có spot: kiểm tra theo spot (rẻ, chính xác hơn đọc lại cả bảng)
+    ][:AUTO_REREAD_MAX_PER_PAGE]
+    spot_targets = [
+        (e, s)
+        for e in state["elements"]
+        if e.get("status") not in rules.DONE_STATUSES and e["label"] not in rules.HEADER_FOOTER
+        for s in S.open_spots(e)
+        if "vlm" not in s  # AI đã đọc mà không quyết được → để người xử lý, không gọi lại
+    ]
+    spot_targets.sort(key=lambda es: (not {"mismatch", "charset"} & set(es[1]["reasons"]), es[1]["confidence"] or 1))
+    spot_targets = spot_targets[:AUTO_SPOT_MAX_PER_PAGE]
+    if not low and not spot_targets:
+        return
+    png = _ai_png(c, doc.id, p.page)
+    changed: list[str] = []
+    for e in low:
+        try:
+            md, conf = _vlm_read(llm, png, e, guide=q.reread_prompt, c=c, doc_id=doc.id)
+        except Exception as ex:  # noqa: BLE001 — VLM lỗi: giữ bản đọc cũ, phần tử vẫn weak
+            log.warning("inspect.auto_reread_failed doc=%s page=%s element=%s error=%s", doc.id, p.page, e["id"],
+                        type(ex).__name__)  # fmt: skip
             continue
-        low = [
-            e
-            for e in state["elements"]
-            if e.get("confidence") is not None
-            and float(e["confidence"]) < q.auto_vlm_below
-            and e.get("status") not in rules.DONE_STATUSES
-            and "reread_from" not in e
-            and e["label"] not in rules.HEADER_FOOTER
-        ][:AUTO_REREAD_MAX_PER_PAGE]
-        if not low:
+        changed.append(_apply_reread(e, md, conf, AUTO, auto=True))
+    touched = False
+    for i in range(0, len(spot_targets), SPOT_BATCH):
+        batch = spot_targets[i : i + SPOT_BATCH]
+        try:
+            outcomes, cached = _check_spot_batch(c, doc.id, llm, png, batch)
+        except Exception as ex:  # noqa: BLE001 — một lô lỗi: các spot giữ nguyên, lần chạy sau thử lại
+            log.warning("inspect.spot_batch_failed doc=%s page=%s spots=%s error=%s", doc.id, p.page, len(batch),
+                        type(ex).__name__)  # fmt: skip
+            stats["failed"] = stats.get("failed", 0) + len(batch)
             continue
-        png = _page_png(c, doc_id, p.page)
-        changed = []
-        for e in low:
-            try:
-                md, conf = _vlm_read(llm, png, e, guide=guide)
-            except Exception as ex:  # noqa: BLE001 — VLM lỗi: giữ bản đọc cũ, phần tử vẫn weak
-                log.warning(
-                    "inspect.auto_reread_failed doc=%s page=%s element=%s error=%s",
-                    doc_id,
-                    p.page,
-                    e["id"],
-                    type(ex).__name__,
-                )
+        if cached:
+            stats["cached"] = stats.get("cached", 0) + len(batch)
+        for (e, s), outcome in zip(batch, outcomes, strict=True):
+            if outcome is None:  # AI bỏ sót mục này → chưa kiểm tra, lần chạy sau thử lại
+                stats["failed"] = stats.get("failed", 0) + 1
                 continue
-            changed.append(_apply_reread(e, md, conf, AUTO, auto=True))
-        if changed:
+            stats[outcome] = stats.get(outcome, 0) + 1
+            touched = True
+            if outcome == "fixed":
+                changed.append(f"{e['id']} · spot {s['id']} → vlm")
+    del png
+    if changed:
+        try:
             v = _commit(c, doc, p, state, "element_reread", AUTO, "auto")
-            at = now_iso()
-            for s in changed:
-                eid = s.split(" ", 1)[0]
-                _log(
-                    c,
-                    doc_id,
-                    p.page,
-                    {"at": at, "by": AUTO, "kind": "element_reread", "element_id": eid, "summary": f"{s} · v{v}"},
-                )
+        except InspectError as ex:  # ghép lại làm hỏng bảng → bỏ các sửa của trang này (không lưu), giữ bản cũ
+            emit(c, doc.id, "inspect.commit_rejected", "warn", page=p.page, reason=ex.code)
+            stats["rejected"] = stats.get("rejected", 0) + len(changed)
+            return
+        at = now_iso()
+        for s in changed:
+            eid = s.split(" ", 1)[0]
+            entry = {"at": at, "by": AUTO, "kind": "element_reread", "element_id": eid, "summary": f"{s} · v{v}"}
+            _log(c, doc.id, p.page, entry)
+    elif touched:
+        assess(c, doc, p, state)
+        _save_state(c, doc.id, p.page, state)
+
+
+SPOT_SYSTEM = (
+    "You read single text lines cut from a scanned Japanese dental-fee document (MHLW). Images are numbered in "
+    "order: image k belongs to item k and shows one line. For each item transcribe exactly the characters printed on "
+    "that line, in Japanese JIS forms as printed. Do not correct, complete, translate or explain. The OCR readings "
+    "are hints and may be wrong. Answer JSON only: "
+    '{"items": [{"i": <item number>, "text": "<the line as printed>", "confidence": <0..1>}, ...]}'
+)
+SPOT_PAD = (0.004, 0.0015)  # nới khung dòng (x, y); lề dọc nhỏ để không lấn sang dòng trên / dưới trong bảng dày
+SPOT_MIN_PX = 64  # ảnh cắt thấp hơn mức này được phóng to cho dễ đọc
+SPOT_MIN_SIMILAR = (
+    0.7  # dòng AI đọc phải giống dòng CU ≥ 70 % mới được tự sửa (tránh thay cả dòng khi AI đọc nhầm vùng)
+)
+
+
+def _spot_png(png: bytes, bbox: list[float]) -> bytes:
+    import io
+
+    from PIL import Image
+
+    x0, y0, x1, y1 = bbox
+    dx, dy = SPOT_PAD
+    crop = crop_png(png, [max(0.0, x0 - dx), max(0.0, y0 - dy), min(1.0, x1 + dx), min(1.0, y1 + dy)])
+    img = Image.open(io.BytesIO(crop))
+    if img.height < SPOT_MIN_PX:
+        k = SPOT_MIN_PX / max(1, img.height)
+        img = img.resize((min(3200, int(img.width * k)), SPOT_MIN_PX), Image.LANCZOS)
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        crop = buf.getvalue()
+    img.close()
+    return crop
+
+
+def _check_spot_batch(
+    c: Container, doc_id: str, llm, png: bytes, items: list[tuple[dict, dict]]
+) -> tuple[list[str | None], bool]:
+    """AI đọc lại các DÒNG chứa spot trong MỘT lần gọi (mỗi dòng một ảnh; nhiều spot cùng dòng chỉ gửi một ảnh).
+    So dòng AI đọc với dòng CU (đã qua fix_cu_markdown): giống → mọi spot của dòng `verified`; khác ít và áp được
+    an toàn → sửa dòng trong phần tử, spot `fixed`; còn lại `unresolved` (giữ gợi ý `vlm`).
+    Trả (kết quả từng spot theo thứ tự `items`, lô lấy từ cache?). None = AI không trả lời dòng đó."""
+    lines: list[tuple[dict, str, list[float], str]] = []  # (phần tử, dòng CU, khung dòng, chữ nguồn khác)
+    index: dict[tuple[str, str, tuple], int] = {}
+    item_line: list[int] = []
+    for e, s in items:
+        box = s.get("line_bbox") or s["bbox"]
+        key = (e.get("id", ""), s.get("line", ""), tuple(box))
+        if key not in index:
+            index[key] = len(lines)
+            lines.append((e, s.get("line", "") or s["text"], box, s.get("ref", "")))
+        item_line.append(index[key])
+    prompt = []
+    for k, (_e, line, _box, ref) in enumerate(lines, start=1):
+        row = f"Item {k}: OCR reading A: {line}"
+        if ref:
+            row += f" | OCR reading B (other engine): {ref}"
+        prompt.append(row)
+    res, cached = ai_cache.chat(
+        c,
+        doc_id,
+        llm,
+        [
+            ChatMessage("system", SPOT_SYSTEM),
+            ChatMessage("user", "\n".join(prompt), [_spot_png(png, box) for _e, _l, box, _r in lines]),
+        ],
+        purpose=SPOT_PURPOSE,
+        tier="vision",
+        json_mode=True,
+        max_tokens=min(
+            AI_MAX_TOKENS, 3000 + 300 * len(lines)
+        ),  # chừa chỗ cho model có suy luận (adapter còn tự gọi lại nếu vẫn thiếu)
+    )
+    answers: dict[int, tuple[str, float]] = {}
+    for it in _parse_json(res.text).get("items") or []:
+        if not isinstance(it, dict):
+            continue
+        try:
+            k = int(it.get("i"))
+        except (TypeError, ValueError):
+            continue
+        try:
+            conf = float(it.get("confidence"))
+        except (TypeError, ValueError):
+            conf = 0.0
+        answers[k] = (str(it.get("text") or "").strip(), conf)
+    line_outcome: dict[int, str | None] = {}
+    for k, (e, line, _box, _ref) in enumerate(lines, start=1):
+        line_outcome[k - 1] = _apply_line(e, line, *answers[k]) if k in answers else None
+    out: list[str | None] = []
+    for (_e, s), li in zip(items, item_line, strict=True):
+        o = line_outcome[li]
+        if o is not None:
+            s["vlm"] = (answers[li + 1][0] or "")[:200]
+            s["status"] = {"verified": "verified", "fixed": "fixed"}.get(o, s.get("status", "open"))
+        out.append(o)
+    return out, cached
+
+
+def _apply_line(e: dict, line: str, text: str, conf: float) -> str:
+    """verified (AI đọc giống dòng CU) | fixed (đã thay dòng trong phần tử) | unresolved (khác nhưng không áp được
+    an toàn → để người duyệt)."""
+    import difflib
+
+    def cmp(s: str) -> str:  # AI hay chép chữ 口 thành ký hiệu □ (trên ảnh giống hệt) → khi so coi là một;
+        return S.norm(unicodedata.normalize("NFKC", s)).replace("□", "口")  # ，（ toàn/nửa khổ coi là một
+
+    old, new = cmp(line), cmp(text)
+    body = e.get("text") or ""
+    nbody = cmp(body)
+    # Khớp dòng CU → đúng. AI đọc = dòng CU + 1–2 chữ mà văn bản đã có sẵn (CU tách ☐ thành ô check nên dòng chữ
+    # thiếu 口, còn văn bản đã sửa thành 口腔) → cũng đúng. Không so lỏng hơn: chữ AI đọc có thể trùng ở chỗ khác.
+    if new and (new == old or (old and old in new and len(new) - len(old) <= 2 and new in nbody)):
+        return "verified"
+    # Markdown của CU đã ghi đúng chữ AI đọc, chỉ chữ từng từ (words) của CU sai (■物価 ↔ Markdown ・物価): dòng CU
+    # không có trong văn bản, còn dòng AI đọc có → văn bản đúng sẵn. Dòng quá ngắn (1 chữ) dễ trùng chỗ khác → bỏ.
+    if len(new) >= 2 and old not in nbody and new in nbody:
+        return "verified"
+    similar = difflib.SequenceMatcher(None, old, new, autojunk=False).ratio() if old and new else 0.0
+    # Chỉ tự sửa khi chắc: AI tự tin, dòng AI đọc gần giống dòng CU (lỗi vài chữ, không phải đọc nhầm vùng),
+    # và dòng CU xuất hiện đúng một lần trong phần tử
+    # độ dài gần bằng: AI đọc lấn sang dòng bên cạnh (ô bảng nhiều dòng) sẽ dài hơn hẳn → không áp
+    same_length = abs(len(new) - len(old)) <= max(2, int(0.2 * len(old)))
+    if new and conf >= 0.8 and similar >= SPOT_MIN_SIMILAR and same_length and line and body.count(line) == 1:
+        _mark_auto_fix(e, body.replace(line, text, 1))
+        return "fixed"
+    # Chỉ đổi ký hiệu hay nhầm (x/X → ×, 十 → +) trong dòng có số (bảng tính điểm: 4x → 4×): dòng ngắn nên "giống
+    # nhau %" thấp, và cùng chữ lặp nhiều ô — vẫn sửa được an toàn, áp cho mọi chỗ trùng đúng y hệt trong phần tử.
+    if new and conf >= 0.8 and line and _symbol_swap_only(old, new) and re.search(r"\d", line):
+        pattern = re.compile(rf"(?<![0-9A-Za-z×]){re.escape(line)}(?![0-9A-Za-z×])")
+        fixed, n = pattern.subn(text.replace("\\", "\\\\"), body)
+        if n:
+            _mark_auto_fix(e, fixed)
+            return "fixed"
+    return "unresolved"
+
+
+# Cặp ký hiệu CU hay nhầm (chữ CU → chữ đúng): chỉ khác ở các cặp này thì coi là "đổi ký hiệu", không phải đọc khác
+SYMBOL_SWAPS = frozenset({("x", "×"), ("X", "×"), ("十", "+"), ("ｘ", "×")})
+
+
+def _symbol_swap_only(old: str, new: str) -> bool:
+    import difflib
+
+    ops = [o for o in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes() if o[0] != "equal"]
+    return bool(ops) and all(
+        op == "replace"
+        and (i2 - i1) == (j2 - j1)
+        and all((a, b) in SYMBOL_SWAPS for a, b in zip(old[i1:i2], new[j1:j2], strict=True))
+        for op, i1, i2, j1, j2 in ops
+    )
+
+
+def _mark_auto_fix(e: dict, text: str) -> None:
+    if "reread_from" not in e:
+        e["reread_from"] = e.get("confidence") if e.get("confidence") is not None else ""
+    e.update(text=text, edited_by=AUTO, edited_at=now_iso())
 
 
 # ================================================================== thông tin / văn bản / insights / chunk
@@ -876,7 +1136,7 @@ def get_insights(c: Container, doc_id: str) -> dict | None:
 
 def generate_insights(c: Container, doc_id: str, actor: str) -> dict:
     doc = _doc(c, doc_id)
-    llm = _llm(c)
+    llm = _llm(c, "llm_chat")  # tóm tắt tài liệu: chữ thuần, cùng loại việc với chatbot
     text = "\n\n".join(f"[p.{x['page']}]\n{x['markdown']}" for x in doc_text(c, doc_id))
     if not rules.norm_text(text):
         raise InspectError("no_text")

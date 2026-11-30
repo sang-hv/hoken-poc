@@ -47,6 +47,30 @@ def post_json(url: str, headers: dict, payload: dict, timeout: float = 300, retr
     raise RuntimeError("unreachable")
 
 
+# Model có suy luận (reasoning) tiêu token suy luận trong cùng max_tokens: hết token trước khi kịp trả lời thì
+# nội dung rỗng (finish_reason = "length"). Khi đó gọi lại MỘT lần với giới hạn lớn hơn (×4, trần 16000).
+RETRY_FACTOR = 4
+RETRY_CAP = 16000
+
+
+def post_chat(url: str, headers: dict, payload: dict, token_key: str) -> ChatResult:
+    """POST chat/completions; nếu bị cắt khi chưa có chữ trả lời → gọi lại với giới hạn token lớn hơn.
+    `token_key`: "max_tokens" (API kiểu OpenAI) hoặc "max_completion_tokens" (Azure OpenAI)."""
+    data = post_json(url, headers, payload)
+    first_usage = data.get("usage") or {}
+    choice = (data.get("choices") or [{}])[0]
+    empty = not ((choice.get("message") or {}).get("content") or "").strip()
+    if choice.get("finish_reason") == "length" and empty and int(payload.get(token_key) or 0) < RETRY_CAP:
+        payload = {**payload, token_key: min(RETRY_CAP, int(payload[token_key]) * RETRY_FACTOR)}
+        data = post_json(url, headers, payload)
+        res = parse_chat(data)
+        res.usage["prompt_tokens"] += int(first_usage.get("prompt_tokens", 0))  # tính cả lần bị cắt
+        res.usage["completion_tokens"] += int(first_usage.get("completion_tokens", 0))
+        res.usage["retried"] = 1
+        return res
+    return parse_chat(data)
+
+
 def parse_chat(data: dict) -> ChatResult:
     choice = data["choices"][0]["message"]
     usage = data.get("usage") or {}

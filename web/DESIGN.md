@@ -11,7 +11,7 @@ quy tắc dưới đây giữ nguyên.
 - Màn làm việc = các **ngăn cao hết màn**, ngăn cách bằng `border-border` 1px. Không bọc vùng lớn trong `Card` nổi,
   không `max-w-*` + căn giữa cho màn công cụ (chỉ dùng cho vùng đọc: `max-w-3xl`).
 - Thanh công cụ của ngăn: `h-11` (hoặc `min-h-11` khi có thể xuống dòng), `bg-card`, `border-b`, `px-3`–`px-4`.
-- Vùng xem tài liệu / ảnh trang: `bg-muted/40`. Panel phụ bên phải: `w-80` (tối đa `26rem`), `bg-card`, `border-l`.
+- Vùng xem tài liệu / ảnh trang: `bg-muted/40`, kéo chuột để cuộn, Ctrl/⌘ + lăn chuột để zoom (`viewer/viewport.tsx`). Panel phụ bên phải: `bg-card`, `border-l`; panel cạnh ảnh trang (検査, cột チャンク, ngăn 原本) đổi độ rộng bằng `ResizeHandle` (nhớ theo người xem, bấm đúp về mặc định).
 - Thông tin dạng nhãn–giá trị: `<dl>` hai cột (nhãn `text-muted-foreground`, giá trị `text-foreground`), như `InfoPanel`.
 - Danh sách: dòng phân cách bằng `border-b`, hover `bg-accent/60`, đang chọn `bg-accent` + vạch trái 2px `bg-primary`.
 - Nhiều ngăn đặt cạnh nhau: chia **bằng nhau** (`grid-cols-*`, ngăn cách `gap-px bg-border`), mọi ngăn dùng

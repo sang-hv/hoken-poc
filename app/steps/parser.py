@@ -27,6 +27,8 @@ class PageAnalysis:
     features: PageFeatures
     # {label, bbox[x0,y0,x1,y1] gốc trên-trái 0..1, confidence?, text?, removed?, figure?, area?}
     elements: list[dict] = field(default_factory=list)
+    # mọi ô chữ OCR dạng gọn {t: chữ, b: bbox 0..1} — nguồn đối chiếu cho spot (spots.py) khi trang đi qua CU
+    text_cells: list[dict] = field(default_factory=list)
 
 
 def grade(score: float | None) -> str:

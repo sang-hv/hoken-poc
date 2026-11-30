@@ -2,15 +2,24 @@
 
 from __future__ import annotations
 
-from app.adapters.openai_common import parse_chat, post_json, to_openai_messages
+from app.adapters.openai_common import post_chat, post_json, to_openai_messages
 from app.ports import ChatMessage, ChatResult
 
 
 class OpenAICompatLLM:
-    def __init__(self, base_url: str, model: str, mini_model: str = "", vision_model: str = "", api_key: str = ""):
+    def __init__(
+        self,
+        base_url: str,
+        model: str,
+        mini_model: str = "",
+        vision_model: str = "",
+        api_key: str = "",
+        reasoning: str = "",
+    ):
         self.base_url = base_url.rstrip("/")
         self.models = {"main": model, "mini": mini_model or model, "vision": vision_model or model}
         self.headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        self.reasoning = reasoning or ""
 
     @classmethod
     def from_config(cls, cfg: dict, secrets: dict) -> OpenAICompatLLM:
@@ -20,6 +29,7 @@ class OpenAICompatLLM:
             cfg.get("mini_model", ""),
             cfg.get("vision_model", ""),
             secrets.get("api_key", ""),
+            cfg.get("reasoning") or "",
         )
 
     def chat(self, messages: list[ChatMessage], *, json_mode=False, tier="main", max_tokens=4096) -> ChatResult:
@@ -31,7 +41,13 @@ class OpenAICompatLLM:
         }
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
-        return parse_chat(post_json(f"{self.base_url}/chat/completions", self.headers, payload))
+        if (
+            self.reasoning == "off"
+        ):  # cách tắt suy luận phổ biến của API kiểu OpenAI (DeepSeek, GLM, Qwen… qua OpenCode)
+            payload["thinking"] = {"type": "disabled"}
+        elif self.reasoning:
+            payload["reasoning_effort"] = self.reasoning
+        return post_chat(f"{self.base_url}/chat/completions", self.headers, payload, "max_tokens")
 
     def health(self) -> None:
         self.chat([ChatMessage("user", "ping")], max_tokens=5)

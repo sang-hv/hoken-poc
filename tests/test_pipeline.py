@@ -155,3 +155,20 @@ def test_job_retry_then_fail_and_dedupe(container, sample_pdf, monkeypatch):
     j = c.repo.get_job(jobs.job_id(doc.id, "docling", 1))
     assert j.status == JobStatus.failed and j.attempts == 3
     assert c.repo.get_page(doc.id, 1).status == PageStatus.failed
+
+
+def test_stop_after_ocr_flag_skips_chunking(container, sample_pdf):
+    """PIPELINE_STOP_AFTER_OCR=1: chạy hết phần OCR, duyệt trang, nhưng không tạo job chunk (ghi chunk.paused)."""
+    import dataclasses
+
+    c = container
+    c.settings = dataclasses.replace(c.settings, stop_after_ocr=True)
+    doc = pl.create_document(c, data=sample_pdf, filename="s.pdf", name="S", kind="akahon", book_page_start=1,
+                             page_from=1, page_to=1, actor="u1")  # fmt: skip
+    drain(c)
+    assert c.repo.list_chunks(doc.id) == []
+    assert not [j for j in c.repo.list_jobs({"doc_id": doc.id}) if j.step == "chunk"]
+    pl.approve_all_pages(c, doc.id, "u1")  # 「すべて承認」 cũng không chunk
+    drain(c)
+    assert c.repo.list_chunks(doc.id) == []
+    assert any(e.code == "chunk.paused" for e in c.repo.recent_events(doc.id, 1000))
