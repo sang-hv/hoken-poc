@@ -3,6 +3,8 @@
 __pycache__/
 .venv/
 .venv-parser/
+.venv-docling/
+data/ocr/
 out/
 report/
 retrieval_report.csv
@@ -10,3 +12,4 @@ node_modules/
 web/dist/
 *.tsbuildinfo
 *.egg-info/
+doc_examples/

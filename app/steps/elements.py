@@ -77,6 +77,7 @@ _CAPTION = re.compile(r"^(図|表|Figure|Fig\.|Table)\s*[0-9０-９]+")
 _PAGE_NO = re.compile(r"^[\s\-－—–‐(（]*[0-9０-９]{1,4}[\s\-－—–‐)）]*$")
 _FIGURE = re.compile(r"^<!--\s*figure:(\d+)\s*-->$")
 _ASCII = re.compile(r"[ -~]")
+_HTML_TABLE = re.compile(r"</?(?:table|caption|thead|tbody|tfoot|tr|td|th)\b", re.I)
 
 
 # ================================================================== token / dòng
@@ -435,11 +436,17 @@ def from_cu(raw: dict, docling_meta: dict | None = None) -> list[dict]:
                     "raw": fg,
                 }
             )
-    # Hình Docling đã tìm thấy (CU mock / CU không trả figures) → vẫn có khung hình
+    # Hình Docling đã tìm thấy (CU mock / CU không trả figures) → vẫn có khung hình. Trừ "hình" mà CU đọc ra nhiều chữ
+    # bên trong (form / bảng scan cả trang bị Docling nhận nhầm thành hình): giữ lại thì mọi chữ CU trong vùng đó bị
+    # gom vào một phần tử hình phủ gần cả trang, đoạn văn và tiêu đề của CU biến mất khỏi danh sách phần tử.
+    from app.steps.spots import figure_is_text
+
     for el in (docling_meta or {}).get("elements") or []:
         if el.get("label") != "picture" or el.get("removed") or not el.get("bbox"):
             continue
         if any(r["label"] == "picture" and iou(r["bbox"], el["bbox"]) > 0.3 for r in regions):
+            continue
+        if figure_is_text(raw, el["bbox"])[0]:
             continue
         item = {
             "label": "picture",
@@ -566,6 +573,20 @@ def md_units(md: str) -> list[Unit]:
             else:
                 units.append(Unit(block, cur_sep, "code"))
             i = j + 1
+        elif _HTML_TABLE.match(s):
+            # Bảng HTML (CU xuất bảng gộp ô dạng <table>): cả khối tới </table> là MỘT đơn vị — tách từng dòng thì
+            # các dòng <tr>/<td> bị rải sang phần tử khác, ghép lại (rebuild_markdown) sẽ xáo trộn bảng.
+            # Mảnh bảng không mở bằng <table> (bản sửa tay cũ) → tới dòng trống.
+            j = i
+            if s.lower().startswith("<table"):
+                while j < len(lines) and "</table>" not in lines[j].lower():
+                    j += 1
+                j = min(j + 1, len(lines))
+            else:
+                while j < len(lines) and lines[j].strip():
+                    j += 1
+            units.append(Unit("\n".join(x.rstrip() for x in lines[i:j]).strip("\n"), cur_sep, "table"))
+            i = j
         elif s.startswith("|"):
             j = i
             while j < len(lines) and lines[j].strip().startswith("|"):
@@ -627,8 +648,9 @@ def align(els: list[dict], md: str) -> list[dict]:
                 adj = cov - (0.15 if i < cursor else 0.0) - min(0.3, 0.06 * max(0, i - cursor - 1))
                 if i in used and i != cursor:
                     adj -= 0.1
-                if u.kind == "table" and els[i]["label"] == "table":
-                    adj += 0.1
+                if u.kind == "table":
+                    # bảng HTML chứa cả <caption> → đoạn chú thích của CU trùng chữ rất cao; bảng phải về phần tử bảng
+                    adj += 0.25 if els[i]["label"] == "table" else -0.15
                 scored.append((adj, -abs(i - cursor), cov, i))
             if scored:
                 adj, _d, cov, i = max(scored)

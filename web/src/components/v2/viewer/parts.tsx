@@ -16,11 +16,13 @@ export interface PageMark {
 export function PageJump({
   page,
   total,
+  first = 1,
   onPage,
   className,
 }: {
   page: number;
   total: number;
+  first?: number;
   onPage: (p: number) => void;
   className?: string;
 }) {
@@ -33,7 +35,7 @@ export function PageJump({
       value={String(page)}
       onValueChange={(v) => onPage(Number(v))}
       options={Array.from({ length: total }, (_, i) => ({
-        value: String(i + 1),
+        value: String(first + i),
         label: t("viewer.page.of", { page: i + 1, total }),
       }))}
     />
@@ -110,9 +112,11 @@ export function Thumbnails({
   current,
   onSelect,
   marks,
+  first = 1,
 }: {
   docId: string;
   total: number;
+  first?: number;
   current: number;
   onSelect: (p: number) => void;
   marks?: Record<number, PageMark>;
@@ -124,10 +128,10 @@ export function Thumbnails({
       className="hidden w-32 shrink-0 flex-col border-r border-border bg-sidebar md:flex"
     >
       <div className="flex h-11 shrink-0 items-center justify-center border-b border-border px-1">
-        <PageJump page={current} total={total} onPage={onSelect} />
+        <PageJump page={current} total={total} first={first} onPage={onSelect} />
       </div>
       <div className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
-        {Array.from({ length: total }, (_, i) => i + 1).map((p) => (
+        {Array.from({ length: total }, (_, i) => first + i).map((p) => (
           <Thumb key={p} docId={docId} page={p} active={p === current} mark={marks?.[p]} onClick={() => onSelect(p)} />
         ))}
       </div>
@@ -135,7 +139,7 @@ export function Thumbnails({
   );
 }
 
-export const ZOOM_STEPS = [50, 67, 80, 100, 125, 150, 200];
+export const ZOOM_STEPS = [50, 67, 80, 100, 125, 150, 200, 300, 400];
 export function ZoomControl({ zoom, onZoom }: { zoom: number; onZoom: (z: number) => void }) {
   const { t } = useTranslation();
   const i = ZOOM_STEPS.indexOf(zoom);

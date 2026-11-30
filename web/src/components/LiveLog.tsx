@@ -11,6 +11,8 @@ export function useEventText() {
     const p: Record<string, unknown> = { ...e.params };
     if (e.code === "route.decided" && typeof p.route === "string") p.route = t(`route.${p.route}`);
     if (typeof p.low_grade === "string") p.low_grade = t(`grades.${p.low_grade}`, { defaultValue: p.low_grade });
+    if (e.code === "vision.rejected" && typeof p.reason === "string")
+      p.reason = t(`reasons.vision_${p.reason}`, { defaultValue: p.reason });
     if (e.code === "job.blocked" && typeof p.reason === "string")
       p.reason = t(`errors.${p.reason}`, { defaultValue: p.reason });
     let text = t(`events.${e.code}`, { ...p, defaultValue: e.code });

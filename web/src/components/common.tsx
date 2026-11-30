@@ -1,5 +1,7 @@
 import { useState } from "react";
 import ReactMarkdown from "react-markdown";
+import rehypeRaw from "rehype-raw";
+import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -100,10 +102,47 @@ export function ConfirmDialog({
   );
 }
 
+const TABLE_TAG = /<\/?(?:table|caption|thead|tbody|tfoot|tr|td|th)\b[^>]*>/gi;
+const TABLE_BLOCK = /^\s*<\/?(?:table|caption|thead|tbody|tfoot|tr|td|th)\b/i;
+
+/** Bảng HTML (CU xuất bảng gộp ô dạng `<table>`) bị cắt giữa chừng khi chia phần tử / chunk: khối bắt đầu bằng
+ *  `<td>` / `<tr>` thiếu `<table>`, hoặc mở `<table>` mà không đóng. Trình duyệt bỏ `<td>` nằm ngoài bảng (chỉ còn
+ *  chữ dính nhau) và bảng không đóng nuốt cả phần Markdown phía sau → vá từng khối HTML (tới dòng trống) cho đủ thẻ. */
+export function balanceHtmlTables(md: string): string {
+  if (!/<\/?(?:table|tr|td|th)\b/i.test(md)) return md;
+  const lines = md.split("\n");
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; ) {
+    if (!TABLE_BLOCK.test(lines[i])) {
+      out.push(lines[i++]);
+      continue;
+    }
+    let j = i;
+    while (j < lines.length && lines[j].trim() !== "") j++;
+    const block = lines.slice(i, j);
+    const tags = block.join("\n").match(TABLE_TAG)?.map((s) => s.toLowerCase()) ?? [];
+    const first = tags[0] ?? "";
+    const pre: string[] = [];
+    if (!first.startsWith("<table")) {
+      pre.push("<table>");
+      if (/^<\/?t[dh]\b|^<\/tr/.test(first)) pre.push("<tr>");
+    }
+    const opens = pre.length ? 1 : 0;
+    const open = opens + tags.filter((s) => s.startsWith("<table")).length - tags.filter((s) => s === "</table>").length;
+    out.push(...pre, ...block, ...Array<string>(Math.max(0, open)).fill("</table>"));
+    i = j;
+  }
+  return out.join("\n");
+}
+
+/** Markdown + HTML nhúng (bảng của CU). HTML đi qua rehype-sanitize (schema mặc định kiểu GitHub: không script,
+ *  không style, không thuộc tính sự kiện) → an toàn với nội dung OCR / LLM. */
 export function Markdown({ text, className }: { text: string; className?: string }) {
   return (
     <div className={cn("prose-md", className)}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeRaw, rehypeSanitize]}>
+        {balanceHtmlTables(text)}
+      </ReactMarkdown>
     </div>
   );
 }

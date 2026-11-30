@@ -2,14 +2,16 @@
  *  trang vẫn thấy liền mạch — với khung xanh quanh phần tử thuộc chunk. Nằm cạnh nội dung chunk, cả khi đang sửa. */
 import { useQuery } from "@tanstack/react-query";
 import { ImageOff, ScanText, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, Skeleton } from "@/components/ui";
 import { api } from "@/lib/api";
 import type { Chunk } from "@/lib/types";
 import type { ChunkRegions } from "@/lib/v2types";
 import { cn } from "@/lib/utils";
+import { ZoomControl } from "./parts";
 import { QueryError, pageImageUrl, vk } from "./shared";
+import { ResizeHandle, type usePanelWidth, usePanZoom } from "./viewport";
 
 const FULL = 0.8; // = rules.COVER_FULL
 
@@ -90,9 +92,12 @@ export function ChunkSourcePane({
   focus,
   onInspect,
   onClose,
+  panel,
 }: {
   docId: string;
   chunk: Chunk;
+  /** độ rộng ngăn (kéo ở cạnh trái) — tab チャンク giữ */
+  panel?: ReturnType<typeof usePanelWidth>;
   /** trang PDF cần cuộn tới; `n` đổi mỗi lần bấm (bấm lại cùng trang vẫn cuộn) */
   focus: { page: number; n: number } | null;
   onInspect: (page: number) => void;
@@ -103,7 +108,9 @@ export function ChunkSourcePane({
     queryKey: [...vk.all(docId), "chunk-regions", chunk.id, chunk.updated_at],
     queryFn: () => api.get<ChunkRegions>(`/documents/${docId}/chunks/${chunk.id}/regions`),
   });
-  const pane = useRef<HTMLDivElement>(null);
+  const [zoom, setZoom] = useState(100);
+  const pz = usePanZoom(zoom, setZoom);
+  const pane = pz.ref;
   const go = (p: number) =>
     pane.current?.querySelector(`[data-page="${p}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" });
   useEffect(() => {
@@ -117,8 +124,9 @@ export function ChunkSourcePane({
   return (
     <section
       aria-label={t("viewer.chunkTab.source")}
-      className="flex min-h-[60vh] min-w-0 flex-col border-t border-border bg-muted/40 lg:min-h-0 lg:border-l lg:border-t-0"
+      className="relative flex min-h-[60vh] min-w-0 flex-col border-t border-border bg-muted/40 lg:min-h-0 lg:border-l lg:border-t-0"
     >
+      {panel && <ResizeHandle edge="left" panel={panel} label={t("viewer.resize.source")} className="md:hidden lg:block" />}
       <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border bg-card px-3 text-xs">
         <span className="mr-1 text-sm font-medium">{t("viewer.chunkTab.source")}</span>
         {pages.length > 1 &&
@@ -136,11 +144,15 @@ export function ChunkSourcePane({
           <span className="inline-block size-3 rounded-[2px] border-2 border-dashed border-info" />
           {t("viewer.compare.partShort")}
         </span>
+        <span className="ml-2" title={t("viewer.page.zoomHint")}>
+          <ZoomControl zoom={zoom} onZoom={pz.zoomTo} />
+        </span>
         <Button variant="ghost" size="iconSm" className="ml-1" aria-label={t("viewer.chunkTab.sourceHide")} onClick={onClose}>
           <X />
         </Button>
       </div>
-      <div ref={pane} className="min-h-0 flex-1 space-y-6 overflow-y-auto p-4">
+      <div ref={pane} className={cn("min-h-0 flex-1 overflow-auto p-4", pz.className)}>
+        <div className="mx-auto space-y-6" style={{ width: `${zoom}%` }}>
         {q.isError ? (
           <QueryError error={q.error} onRetry={() => q.refetch()} />
         ) : !q.data ? (
@@ -150,6 +162,7 @@ export function ChunkSourcePane({
         ) : (
           pages.map((p) => <RegionPage key={p.page} docId={docId} page={p} onInspect={onInspect} />)
         )}
+        </div>
       </div>
     </section>
   );

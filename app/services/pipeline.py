@@ -263,7 +263,7 @@ def restore_version(c: Container, doc_id: str, page: int, v: int, actor: str) ->
 
 def rerun_page_llm(c: Container, doc_id: str, page: int, prompt: str, actor: str) -> Job | None:
     _require_reviewable(c, doc_id, page)
-    if not c.config.is_configured("llm"):
+    if not c.config.is_configured("llm_ocr"):
         raise PipelineError("llm_not_configured")
     return enqueue(c, doc_id, "rerun", page, {"prompt": prompt[:2000]}, actor=actor)
 
@@ -409,6 +409,11 @@ def start_chunking(c: Container, doc_id: str, actor: str, book_pages: list[int] 
     pages = c.repo.list_pages(doc_id)
     if not pages or any(p.status != PageStatus.approved for p in pages):
         raise PipelineError("pages_not_approved")
+    if c.settings.stop_after_ocr:  # PIPELINE_STOP_AFTER_OCR: chỉ thử phần OCR, không chunk
+        emit(c, doc_id, "chunk.paused", "warn")
+        _release_hold(doc)
+        refresh_doc(c, doc)
+        return None
     job = enqueue(c, doc_id, "chunk", params={"pages": sorted(book_pages)} if book_pages else None, actor=actor)
     if job:
         _release_hold(doc)

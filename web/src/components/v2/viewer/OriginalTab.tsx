@@ -3,8 +3,10 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { EmptyState, Skeleton } from "@/components/ui";
 import type { DocInfo } from "@/lib/v2types";
+import { cn } from "@/lib/utils";
 import { InfoPanel } from "./InfoPanel";
 import { PageJump, Thumbnails, ZoomControl } from "./parts";
+import { usePanZoom } from "./viewport";
 import { pageImageUrl } from "./shared";
 
 function StackedPage({ docId, page, zoom }: { docId: string; page: number; zoom: number }) {
@@ -42,6 +44,7 @@ export function OriginalTab({
   info,
   infoLoading,
   total,
+  first = 1,
   page,
   onPage,
   onShowInsights,
@@ -52,6 +55,7 @@ export function OriginalTab({
   info?: DocInfo;
   infoLoading: boolean;
   total: number;
+  first?: number;
   page: number;
   onPage: (p: number) => void;
   onShowInsights: () => void;
@@ -59,7 +63,8 @@ export function OriginalTab({
   onZoom: (z: number) => void;
 }) {
   const { t } = useTranslation();
-  const scroller = useRef<HTMLDivElement>(null);
+  const pz = usePanZoom(zoom, onZoom);
+  const scroller = pz.ref;
   const fromScroll = useRef<number | null>(null); // trang vừa được đặt do người dùng cuộn → không cuộn lại
   const lockUntil = useRef(0); // bỏ qua observer ngay sau khi cuộn bằng code
 
@@ -109,24 +114,26 @@ export function OriginalTab({
 
   return (
     <div className="flex min-h-0 flex-1">
-      <Thumbnails docId={docId} total={total} current={page} onSelect={go} />
+      <Thumbnails docId={docId} total={total} first={first} current={page} onSelect={go} />
       <section className="flex min-w-0 flex-1 flex-col bg-muted/40">
         <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border bg-card/80 px-3">
           <div className="md:hidden">
-            <PageJump page={page} total={total} onPage={go} />
+            <PageJump page={page} total={total} first={first} onPage={go} />
           </div>
-          <span className="hidden text-xs text-muted-foreground md:inline">{total > 0 && t("viewer.page.of", { page, total })}</span>
+          <span className="hidden text-xs text-muted-foreground md:inline">{total > 0 && t("viewer.page.of", { page: page - first + 1, total })}</span>
           <div className="flex-1" />
           <span className="hidden text-[11px] text-muted-foreground lg:inline">{t("viewer.page.keys")}</span>
-          <ZoomControl zoom={zoom} onZoom={onZoom} />
+          <span title={t("viewer.page.zoomHint")}>
+            <ZoomControl zoom={zoom} onZoom={pz.zoomTo} />
+          </span>
         </div>
-        <div ref={scroller} className="min-h-0 flex-1 overflow-auto px-4 py-6">
+        <div ref={scroller} className={cn("min-h-0 flex-1 overflow-auto px-4 py-6", pz.className)}>
           {total <= 0 ? (
             <EmptyState icon={<FileX2 />} title={t("viewer.page.none")} />
           ) : (
             <div className="flex flex-col gap-6">
               {Array.from({ length: total }, (_, i) => (
-                <StackedPage key={i + 1} docId={docId} page={i + 1} zoom={zoom} />
+                <StackedPage key={first + i} docId={docId} page={first + i} zoom={zoom} />
               ))}
             </div>
           )}

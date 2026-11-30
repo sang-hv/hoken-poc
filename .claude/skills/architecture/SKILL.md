@@ -11,7 +11,9 @@ description: Kiến trúc khu A (nạp tài liệu) của 保険AI Bot — port/
 1. **Step và service chỉ phụ thuộc vào `app/ports`** — không import SDK cloud ngoài `app/adapters/{local,azure,aws}`.
 2. **Mọi adapter có test hợp đồng** trong `tests/test_contracts.py` (cùng một bộ test cho memory / Postgres / moto / Azurite).
    Thêm adapter mới = thêm một `pytest.param` vào đúng hàm `_stores/_queues/_blobs/_secrets/_searches`.
-3. **Content Understanding luôn là Azure**, kể cả khi hạ tầng còn lại là AWS hoặc Local.
+3. **Content Understanding luôn là Azure**, kể cả khi hạ tầng còn lại là AWS hoặc Local. Hạ tầng AWS (prod)
+   gọi CU bằng key: chỉ cần `CU_ENDPOINT` + `CU_API_KEY` (key ở Secrets Manager → `secrets` của task ECS);
+   có `<X>_API_KEY` thì `<X>_AUTH` tự là `key`.
 4. Prod (`APP_ENV=prod`) không nhận adapter Local (`specs_for` lọc bỏ).
 
 ## 4 lớp cấu hình — đặt cấu hình mới ở đâu?
@@ -43,7 +45,7 @@ Search ở lớp 2 vì dựng lại được từ chunk đã duyệt.
 4. Thêm test (REST giả trong `tests/test_rest_adapters.py` hoặc hợp đồng).
 
 ## Mô hình chạy job
-- Ba hàng đợi: `docling` (parser nặng — Docling hoặc PaddleOCR theo `PARSER_TYPE`, image riêng; tên hàng đợi giữ nguyên), `ai` (gọi CU/LLM/embedding), `light` (định tuyến, nối trang).
+- Ba hàng đợi: `docling` (parser nặng — Docling + RapidOCR, image riêng), `ai` (gọi CU/LLM/embedding), `light` (định tuyến, nối trang).
 - `python -m app.main worker --queues X` — chạy liên tục (compose / VM / ECS service).
 - `python -m app.main job --queues X --idle 30` — xử lý đến khi rỗng rồi thoát (Azure Container Apps Job với KEDA scaler theo độ dài queue; ECS RunTask).
 - Job idempotent theo khoá `docId:step:page`; fan-in (đủ trang mới nối) dùng `enqueue(force=True)` + `create` có điều kiện.

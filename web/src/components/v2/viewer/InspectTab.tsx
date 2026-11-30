@@ -14,14 +14,35 @@ import { PageCanvas } from "./PageCanvas";
 import { ChunksList, HistoryList, WeakList } from "./PanelLists";
 import { type PageMark, PromptDialog, Thumbnails, ZoomControl } from "./parts";
 import { QualityBar } from "./QualityBar";
-import { GradeChip, type PanelTab, QueryError, useElements, useQuality, useWeak, vk } from "./shared";
+import { GradeChip, type PanelTab, QueryError, spotTone, useElements, useQuality, useWeak, vk } from "./shared";
+import { ResizeHandle, usePanZoom, usePanelWidth } from "./viewport";
+
+const SPOTS_KEY = "hoken.inspect.spots"; // bật / tắt khung chữ đáng ngờ — chỉ là tiện ích của người xem
+
+function readShowSpots(): boolean {
+  try {
+    return localStorage.getItem(SPOTS_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
 
 const POLL_MS = 60_000;
+
+// Panel phải (要素 / チャンク / 弱点 / 履歴): mặc định như cũ (22rem, màn ≥ 1280px 26rem); hẹp nhất 18rem để 4 tab
+// vẫn đọc được; rộng nhất 45rem và không quá 55% màn (CSS) để ảnh trang còn đủ chỗ.
+const PANEL = {
+  key: "hoken.inspect.panelWidth",
+  def: typeof window !== "undefined" && window.innerWidth >= 1280 ? 416 : 352,
+  min: 288,
+  max: 720,
+};
 
 /** 検査: thanh chất lượng, thumbnail có chấm hạng, ảnh trang + khung phần tử, panel 要素 / チャンク / 弱点 / 修正履歴. */
 export function InspectTab({
   docId,
   total,
+  first = 1,
   page,
   onPage,
   onOpenChunk,
@@ -31,6 +52,7 @@ export function InspectTab({
 }: {
   docId: string;
   total: number;
+  first?: number;
   page: number;
   onPage: (p: number) => void;
   onOpenChunk: (id: string) => void;
@@ -60,12 +82,17 @@ export function InspectTab({
   const [filter, setFilter] = useState<ElementFilter>("all");
   const [hovered, setHovered] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  const [selectedSpot, setSelectedSpot] = useState<string | null>(null);
+  const [showSpots, setShowSpots] = useState(readShowSpots);
   const [pendingSelect, setPendingSelect] = useState<{ page: number; eid: string } | null>(null);
   const [rerunOpen, setRerunOpen] = useState(false);
+  const pz = usePanZoom(zoom, onZoom);
+  const panelWidth = usePanelWidth(PANEL);
 
   // Đổi trang → bỏ chọn, trừ khi đang nhảy tới một phần tử cụ thể (từ tab 弱点).
   useEffect(() => {
     setHovered(null);
+    setSelectedSpot(null);
     if (pendingSelect && pendingSelect.page === page) {
       setSelected(pendingSelect.eid);
       setPendingSelect(null);
@@ -90,6 +117,19 @@ export function InspectTab({
 
   const data = elements.data;
   const selectedEl = selected ? data?.elements.find((e) => e.id === selected) : undefined;
+  const openSpots = useMemo(
+    () => (data?.elements ?? []).reduce((n, e) => n + (e.spots ?? []).filter((s) => spotTone(s) === "danger" || spotTone(s) === "warning").length, 0),
+    [data],
+  );
+  const toggleSpots = () => {
+    const next = !showSpots;
+    setShowSpots(next);
+    try {
+      localStorage.setItem(SPOTS_KEY, next ? "1" : "0");
+    } catch {
+      /* trình duyệt chặn lưu → chỉ đổi trong phiên này */
+    }
+  };
   const elementsMissing = elements.error instanceof ApiError && elements.error.status === 404;
 
   const rerunPage = async (prompt: string) => {
@@ -125,10 +165,17 @@ export function InspectTab({
       )}
 
       <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-        <Thumbnails docId={docId} total={total} current={page} onSelect={onPage} marks={marks} />
+        <Thumbnails docId={docId} total={total} first={first} current={page} onSelect={onPage} marks={marks} />
 
-        <section className="flex min-h-[55vh] min-w-0 flex-1 flex-col bg-muted/40 md:min-h-0">
-          <div className="min-h-0 flex-1 overflow-auto px-6 py-6">
+        <section className="relative flex min-h-[55vh] min-w-0 flex-1 flex-col bg-muted/40 md:min-h-0">
+          {total > 0 && (
+            <div className="pointer-events-none absolute right-5 top-3 z-30 flex justify-end" data-no-pan>
+              <div className="pointer-events-auto" title={t("viewer.page.zoomHint")}>
+                <ZoomControl zoom={zoom} onZoom={pz.zoomTo} />
+              </div>
+            </div>
+          )}
+          <div ref={pz.ref} className={cn("min-h-0 flex-1 overflow-auto px-6 py-6", pz.className)}>
             {total <= 0 ? (
               <EmptyState icon={<FileX2 />} title={t("viewer.page.none")} />
             ) : (
@@ -143,6 +190,14 @@ export function InspectTab({
                 onSelect={(id) => {
                   setPanel("elements");
                   setSelected(id);
+                  setSelectedSpot(null);
+                }}
+                showSpots={showSpots}
+                selectedSpot={selectedSpot}
+                onSelectSpot={(eid, sid) => {
+                  setPanel("elements");
+                  setSelected(eid);
+                  setSelectedSpot(sid);
                 }}
               />
             )}
@@ -152,19 +207,19 @@ export function InspectTab({
               <Button
                 variant="ghost"
                 size="iconSm"
-                disabled={page <= 1}
+                disabled={page <= first}
                 onClick={() => onPage(page - 1)}
                 aria-label={t("viewer.page.prev")}
               >
                 <ChevronLeft />
               </Button>
               <span className="min-w-24 text-center text-sm font-medium tabular-nums">
-                {total > 0 ? t("viewer.page.of", { page, total }) : "—"}
+                {total > 0 ? t("viewer.page.of", { page: page - first + 1, total }) : "—"}
               </span>
               <Button
                 variant="ghost"
                 size="iconSm"
-                disabled={page >= total}
+                disabled={page >= first + total - 1}
                 onClick={() => onPage(page + 1)}
                 aria-label={t("viewer.page.next")}
               >
@@ -180,9 +235,21 @@ export function InspectTab({
               <Skeleton className="h-5 w-28" />
             ) : null}
             {total > 0 && <PageApproval docId={docId} page={page} onPage={onPage} canEdit={canEdit} />}
+            {data && (data.elements ?? []).some((e) => (e.spots?.length ?? 0) > 0) && (
+              <Button
+                variant={showSpots ? "secondary" : "ghost"}
+                size="sm"
+                aria-pressed={showSpots}
+                title={t("viewer.spot.toggleHint")}
+                onClick={toggleSpots}
+              >
+                <span aria-hidden className={cn("size-2 rounded-full", openSpots ? "bg-danger" : "bg-muted-foreground")} />
+                {t("viewer.spot.toggle")}
+                {openSpots > 0 && <span className="tabular-nums text-muted-foreground">{t("viewer.spot.open", { n: openSpots })}</span>}
+              </Button>
+            )}
             <div className="flex-1" />
             <span className="hidden text-[11px] text-muted-foreground xl:inline">{t("viewer.page.keys")}</span>
-            <ZoomControl zoom={zoom} onZoom={onZoom} />
             {canEdit && total > 0 && (
               <Button variant="outline" size="sm" onClick={() => setRerunOpen(true)}>
                 <RefreshCw className={cn(polling && "animate-spin")} />
@@ -192,7 +259,11 @@ export function InspectTab({
           </div>
         </section>
 
-        <aside className="flex min-h-[60vh] w-full shrink-0 flex-col border-t border-border bg-card md:min-h-0 md:w-[22rem] md:border-l md:border-t-0 xl:w-[26rem]">
+        <aside
+          className="relative flex min-h-[60vh] w-full shrink-0 flex-col border-t border-border bg-card md:min-h-0 md:w-[var(--panel-w)] md:max-w-[55vw] md:border-l md:border-t-0"
+          style={{ "--panel-w": `${panelWidth.width}px` } as React.CSSProperties}
+        >
+          <ResizeHandle edge="left" panel={panelWidth} label={t("viewer.resize.panel")} />
           <Tabs value={panel} onValueChange={(v) => setPanel(v as PanelTab)} className="flex min-h-0 flex-1 flex-col">
             <div className="shrink-0 border-b border-border px-3 py-2">
               <TabsList className="grid w-full grid-cols-4">
@@ -228,7 +299,15 @@ export function InspectTab({
                   page={page}
                   el={selectedEl}
                   canEdit={canEdit}
-                  onBack={() => setSelected(null)}
+                  onBack={() => {
+                    setSelected(null);
+                    setSelectedSpot(null);
+                  }}
+                  selectedSpot={selectedSpot}
+                  onSelectSpot={(id) => {
+                    setShowSpots(true);
+                    setSelectedSpot(id);
+                  }}
                 />
               ) : (
                 <ElementList

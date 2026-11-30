@@ -26,7 +26,9 @@ export type WeakCode =
   | "table_suspect"
   | "reread"
   | "blank_page"
-  | "ocr_weak";
+  | "ocr_weak"
+  | "engine_mismatch"
+  | "suspect_char";
 
 export interface WeakFlag {
   code: WeakCode;
@@ -48,6 +50,20 @@ export interface Element {
   status: ElementStatus;
   edited_by: string;
   edited_at: string;
+  spots?: Spot[]; // chữ đáng ngờ trong phần tử (chỉ phần tử từ 精密解析)
+}
+
+/** Chữ đáng ngờ mức dòng trong output 精密解析 (backend: app/steps/spots.py). */
+export interface Spot {
+  id: string;
+  bbox: [number, number, number, number];
+  text: string;
+  ref: string; // cách đọc của nguồn đối chiếu (lớp text / OCR Docling), rỗng nếu không lệch
+  reasons: ("low" | "charset" | "mismatch")[];
+  chars: string;
+  confidence: number | null;
+  status: "open" | "verified" | "fixed";
+  vlm?: string; // AI đọc lại được gì (gợi ý cho người duyệt)
 }
 
 export interface PageElements {

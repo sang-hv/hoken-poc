@@ -43,12 +43,18 @@ class AdapterSpec:
         return d
 
 
+# Mức suy luận của model (tuỳ chọn, trống = mặc định của model). off: tắt hẳn (việc chỉ cần nhìn chữ như đọc lại OCR
+# — nhanh và rẻ hơn nhiều lần với model có suy luận).
+REASONING = FieldSpec("reasoning", "select", False, None, ("off", "low", "medium", "high"))
 AZ_AUTH = FieldSpec("auth", "select", True, "managed_identity", ("managed_identity", "key"))
 AWS_AUTH = FieldSpec("auth", "select", True, "iam_role", ("iam_role", "access_key"))
 AWS_KEYS = (
     FieldSpec("access_key_id", "secret", show_if={"auth": "access_key"}),
     FieldSpec("secret_access_key", "secret", show_if={"auth": "access_key"}),
 )
+# Bedrock (LLM / embedding) nhận thêm Bedrock API key: một chuỗi, gửi dạng Bearer — gọn như API key của Azure
+BEDROCK_AUTH = FieldSpec("auth", "select", True, "iam_role", ("iam_role", "access_key", "api_key"))
+BEDROCK_KEYS = (*AWS_KEYS, FieldSpec("api_key", "secret", show_if={"auth": "api_key"}))
 
 COMPONENTS = ("llm", "embedding", "cu", "search")
 
@@ -64,6 +70,7 @@ CATALOG: tuple[AdapterSpec, ...] = (
             FieldSpec("model", required=True),
             FieldSpec("mini_model"),
             FieldSpec("vision_model"),
+            REASONING,
             FieldSpec("api_key", "secret"),
         ),
     ),
@@ -80,6 +87,7 @@ CATALOG: tuple[AdapterSpec, ...] = (
             FieldSpec("api_version", default="2024-10-21"),
             FieldSpec("temperature", "number"),
             FieldSpec("seed", "number"),
+            REASONING,
             AZ_AUTH,
             FieldSpec("api_key", "secret", show_if={"auth": "key"}),
         ),
@@ -95,8 +103,8 @@ CATALOG: tuple[AdapterSpec, ...] = (
             FieldSpec("mini_model_id"),
             FieldSpec("vision_model_id"),
             FieldSpec("temperature", "number"),
-            AWS_AUTH,
-            *AWS_KEYS,
+            BEDROCK_AUTH,
+            *BEDROCK_KEYS,
         ),
     ),
     # ---------------------------------------------------------------- embedding
@@ -135,8 +143,8 @@ CATALOG: tuple[AdapterSpec, ...] = (
             FieldSpec("region", required=True, default="ap-northeast-1"),
             FieldSpec("model_id", required=True, default="cohere.embed-multilingual-v3"),
             FieldSpec("dims", "number", True, 1024),
-            AWS_AUTH,
-            *AWS_KEYS,
+            BEDROCK_AUTH,
+            *BEDROCK_KEYS,
         ),
     ),
     # ---------------------------------------------------------------- Content Understanding (chỉ Azure)

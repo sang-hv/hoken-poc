@@ -10,10 +10,11 @@ import re
 
 from app.domain.models import Chunk, ChunkStatus, DocStatus, PageStatus
 from app.ports import ChatMessage, IndexDoc
+from app.services import ai_cache
 from app.services import pipeline as pl
 from app.services.config_service import NotConfigured
 from app.services.jobs import Next, StepCtx, StepSkipped, register
-from app.steps import rules
+from app.steps import rules, spots
 from app.steps.common import crop_png, k_page, k_source, render_page_png, single_page_pdf
 from app.steps.parser import analyze_page, parser_available
 
@@ -35,14 +36,15 @@ def docling_step(ctx: StepCtx) -> list[Next]:
     pdf = c.blob.get(k_source(p.doc_id))
     png, size = render_page_png(pdf, n, ctx.options.docling.images_scale)
     c.blob.put(k_page(p.doc_id, n, "image.png"), png, "image/png")
-    parser = c.settings.parser_type
-    if not parser_available(parser):
-        ctx.emit("parser.unavailable", "warn", parser=parser)
-    a = analyze_page(pdf, n, ctx.options.docling, parser=parser)
+    if not parser_available():
+        ctx.emit("parser.unavailable", "warn", parser="docling")
+    a = analyze_page(pdf, n, ctx.options.docling)
     c.blob.put(k_page(p.doc_id, n, "docling.md"), a.markdown.encode(), "text/markdown")
     c.blob.put(
         k_page(p.doc_id, n, "docling.json"),
-        json.dumps({"engine": a.engine, "image_size": size, "elements": a.elements}).encode(),
+        json.dumps(
+            {"engine": a.engine, "image_size": size, "elements": a.elements, "text_cells": a.text_cells}
+        ).encode(),
         "application/json",
     )
     p.engine, p.scores, p.features = a.engine, a.scores, a.features
@@ -82,7 +84,13 @@ def route_step(ctx: StepCtx) -> list[Next]:
 
 
 # ================================================================== 3. Content Understanding + vision
-def _vision_figures(ctx: StepCtx, doc_id: str, n: int, llm) -> list[str]:
+VISION_PURPOSE = "figure.v2"  # đổi khi đổi cách gọi / cách làm sạch → không dùng lại kết quả cũ trong cache
+VISION_MAX_TOKENS = 8000  # rộng tay; kết quả kẹt vòng lặp đã bị clean_vision_output chặn
+
+
+def _vision_figures(ctx: StepCtx, doc_id: str, n: int, llm, cu_raw: dict | None) -> list[str]:
+    """Mô tả bằng AI các hình thật (sơ đồ, ảnh) mà CU chỉ để là hình. Bỏ qua hình mà CU đã đọc được nhiều chữ bên
+    trong (form / bảng scan bị nhận nhầm thành hình); kết quả AI rỗng hoặc kẹt vòng lặp thì bỏ, không chèn vào trang."""
     meta = json.loads(ctx.c.blob.get(k_page(doc_id, n, "docling.json")))
     png = ctx.c.blob.get(k_page(doc_id, n, "image.png"))
     out = []
@@ -90,13 +98,27 @@ def _vision_figures(ctx: StepCtx, doc_id: str, n: int, llm) -> list[str]:
         if el.get("label") != "picture" or el.get("removed") or el.get("area", 0) < ctx.options.routing.figure_min_area:
             continue
         ctx.check_cancelled()
+        fig = el.get("figure", len(out))
+        is_text, cover = spots.figure_is_text(cu_raw, el["bbox"])
+        if is_text:
+            ctx.emit("vision.skipped", figure=fig, cover=round(cover * 100))
+            continue
         img = crop_png(png, el["bbox"])
-        res = llm.chat(
+        res, cached = ai_cache.chat(
+            ctx.c,
+            doc_id,
+            llm,
             [ChatMessage("system", ctx.options.cu.vision_prompt), ChatMessage("user", "Convert this figure.", [img])],
+            purpose=VISION_PURPOSE,
             tier="vision",
+            max_tokens=VISION_MAX_TOKENS,
         )
-        out.append(f"<!-- figure:{el.get('figure', len(out))} -->\n{res.text.strip()}")
-        ctx.emit("vision.figure", figure=el.get("figure"), tokens=res.usage.get("completion_tokens", 0))
+        text, reject = rules.clean_vision_output(res.text)
+        if reject:
+            ctx.emit("vision.rejected", "warn", figure=fig, reason=reject)
+            continue
+        out.append(f"<!-- figure:{fig} -->\n{text}")
+        ctx.emit("vision.figure", figure=fig, tokens=res.usage.get("completion_tokens", 0), cached=int(cached))
     return out
 
 
@@ -113,19 +135,29 @@ def cu_step(ctx: StepCtx) -> list[Next]:
         pl.maybe_stitch(c, p.doc_id)
         pl.refresh_doc(c, p.doc_id)
         return []
-    pdf = c.blob.get(k_source(p.doc_id))
-    ctx.emit("cu.started")
-    result = cu.analyze(single_page_pdf(pdf, n), "application/pdf")
-    md = result.markdown.strip()
+    # Cache theo trang (+ endpoint / analyzer / api-version): Retry trang lỗi, chạy lại trang không phải trả CU lần nữa
+    key = ai_cache.layout_key(p.doc_id, n, cu)
+    hit = ai_cache.get_layout(c, key)
+    if hit:
+        cu_md, cu_raw = hit["markdown"], hit["raw"]
+        ctx.emit("cu.cached")
+    else:
+        ctx.emit("cu.started")
+        pdf = c.blob.get(k_source(p.doc_id))
+        result = cu.analyze(single_page_pdf(pdf, n), "application/pdf")
+        del pdf  # PDF nguồn có thể hàng trăm MB — không giữ trong lúc chờ mô tả hình
+        cu_md, cu_raw = result.markdown, result.raw
+        ai_cache.put_layout(c, key, cu_md, cu_raw)
+    md = rules.fix_cu_markdown(cu_md).strip()
     if ctx.options.cu.figure_vision and p.features.n_figures:
         try:
-            figs = _vision_figures(ctx, p.doc_id, n, ctx.adapter("llm"))
+            figs = _vision_figures(ctx, p.doc_id, n, ctx.adapter("llm_ocr"), cu_raw)
             if figs:
                 md += "\n\n" + "\n\n".join(figs)
         except NotConfigured:
             ctx.emit("vision.not_configured", "warn")
     c.blob.put(k_page(p.doc_id, n, "cu.md"), (md + "\n").encode(), "text/markdown")
-    c.blob.put(k_page(p.doc_id, n, "cu.json"), json.dumps(result.raw).encode(), "application/json")
+    c.blob.put(k_page(p.doc_id, n, "cu.json"), json.dumps(cu_raw).encode(), "application/json")
     p.status, p.cu_status = PageStatus.ready, "done"
     c.repo.save_page(p)
     ctx.emit("cu.done", chars=len(md))
@@ -205,7 +237,7 @@ def rerun_step(ctx: StepCtx) -> list[Next]:
     c, n = ctx.c, ctx.job.page
     p = _page(ctx)
     try:
-        llm = ctx.adapter("llm")
+        llm = ctx.adapter("llm_ocr")
     except NotConfigured as e:
         raise StepSkipped("llm_not_configured") from e
     png = c.blob.get(k_page(p.doc_id, n, "image.png"))
@@ -325,7 +357,7 @@ def chunk_step(ctx: StepCtx) -> list[Next]:
     llm = None
     if opts.llm_refine or opts.llm_confidence:
         try:
-            llm = ctx.adapter("llm")
+            llm = ctx.adapter("llm_chunk")
         except NotConfigured:
             ctx.emit("chunk.llm_not_configured", "warn")
     order = {k: i for i, k in enumerate(keys)}

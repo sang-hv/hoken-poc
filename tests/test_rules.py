@@ -178,11 +178,36 @@ def test_docling_attach_confidence_and_page_confidences_without_docling():
     cell = NS(from_ocr=True, confidence=0.4, text="1,250点", rect=None, bbox=Box(10, 60, 40, 70))
     clean = NS(from_ocr=True, confidence=0.999, text="ok", rect=None, bbox=Box(0, 80, 10, 90))
     res = NS(pages=[NS(page_no=0, predictions=NS(layout=NS(clusters=[cluster])), cells=[cell, clean])])
-    clusters, cells = page_confidences(res, 1, 100.0, 100.0)
+    clusters, cells, text_cells = page_confidences(res, 1, 100.0, 100.0)
     assert clusters == [("table", [0.0, 0.0, 0.5, 0.5], 0.66)]
     assert cells == [{"label": "ocr_text", "bbox": [0.1, 0.6, 0.4, 0.7], "confidence": 0.4, "text": "1,250点"}]
+    # mọi ô OCR (kể cả confidence cao) được giữ dạng gọn làm nguồn đối chiếu cho spot
+    assert text_cells == [{"t": "1,250点", "b": [0.1, 0.6, 0.4, 0.7]}, {"t": "ok", "b": [0.0, 0.8, 0.1, 0.9]}]
     els = [{"label": "table", "bbox": [0.0, 0.0, 0.48, 0.5]}, {"label": "text", "bbox": [0.6, 0.6, 0.9, 0.9]}]
     attach_confidence(els, clusters)
     assert els[0]["confidence"] == 0.66 and "confidence" not in els[1]
     # API khác phiên bản → không vỡ, chỉ trả rỗng
-    assert page_confidences(object(), 1, 100.0, 100.0) == ([], [])
+    assert page_confidences(object(), 1, 100.0, 100.0) == ([], [], [])
+
+
+def test_fix_cu_markdown_restores_kou_but_keeps_real_checkboxes():
+    """CU đọc 口 đầu ô bảng thành ☐ (口腔 → ☐ 腔 / ☐ 口腔); ô check thật (☐ 昭和) giữ nguyên."""
+    md = "<td>☐ 腔機能の低下</td><td>☐ 口腔細菌定量検査</td><td>☐唇閉鎖力</td><td>☐ 昭和<br>☐ 令和</td>"
+    out = rules.fix_cu_markdown(md)
+    assert "口腔機能の低下" in out and "<td>口腔細菌定量検査" in out and "口唇閉鎖力" in out
+    assert "☐ 昭和" in out and "☐ 令和" in out
+
+
+def test_stitch_cu_html_tables_and_page_meta_comments():
+    """Output CU: bảng HTML tràn trang + comment PageHeader/PageNumber ở cuối/đầu trang."""
+    pages = {
+        1: "<!-- PageHeader: 基本診療料 -->\n<table>\n<tr><td>北海道</td></tr>\n</table>\n<!-- PageNumber: 779 -->",
+        2: "<!-- PageNumber: 780 -->\n<table>\n<tr><td>鳥取県</td></tr>\n</table>\n"
+        "本文が次のページへ続く\n<!-- figure:0 -->",
+        3: "<!-- PageNumber: 781 -->\nつづきの文章。",
+    }
+    res = rules.stitch_pages(pages, StitchOptions())
+    assert all("<!-- Page" not in t for t in res.texts.values())
+    assert res.removed[1] == 2 and res.removed[2] == 1
+    assert res.table_continues_next[1] is True and res.continues_next[1] is False
+    assert res.continues_next[2] is True and res.table_continues_next[2] is False
